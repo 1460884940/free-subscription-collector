@@ -1,7 +1,7 @@
 # 免费 V2Ray / Clash 订阅地址列表
 
-> 自动采集时间：2026-12-16 15:20:56 (UTC+8)
-> 共 **31** 条经校验有效的订阅地址。
+> 自动采集时间：2026-12-16 15:37:50 (UTC+8)
+> 共 **37** 条经校验有效的订阅地址。
 
 | # | 订阅地址 | 格式 | 来源仓库 |
 |---|----------|------|----------|
@@ -26,13 +26,19 @@
 | 19 | https://raw.githubusercontent.com/shaoyouvip/free/main/base64.txt | base64 | shaoyouvip/free |
 | 20 | https://raw.githubusercontent.com/shaoyouvip/free/main/mihomo.yaml | clash-yaml | shaoyouvip/free |
 | 21 | https://raw.githubusercontent.com/shaoyouvip/free/refs/heads/main/base64.txt | base64 | shaoyouvip/free |
-| 22 | https://v2raynodes.github.io/uploads/2026/12/0-20261213.txt | plain-nodes | v2raynodes/v2raynodes.github.io |
-| 23 | https://v2raynodes.github.io/uploads/2026/12/0-20261213.yaml | clash-yaml | v2raynodes/v2raynodes.github.io |
-| 24 | https://v2raynodes.github.io/uploads/2026/12/1-20261213.txt | base64 | v2raynodes/v2raynodes.github.io |
-| 25 | https://v2raynodes.github.io/uploads/2026/12/1-20261213.yaml | clash-yaml | v2raynodes/v2raynodes.github.io |
-| 26 | https://v2raynodes.github.io/uploads/2026/12/2-20261213.txt | base64 | v2raynodes/v2raynodes.github.io |
-| 27 | https://v2raynodes.github.io/uploads/2026/12/2-20261213.yaml | clash-yaml | v2raynodes/v2raynodes.github.io |
-| 28 | https://v2raynodes.github.io/uploads/2026/12/3-20261213.txt | base64 | v2raynodes/v2raynodes.github.io |
-| 29 | https://v2raynodes.github.io/uploads/2026/12/3-20261213.yaml | clash-yaml | v2raynodes/v2raynodes.github.io |
-| 30 | https://v2raynodes.github.io/uploads/2026/12/4-20261213.txt | base64 | v2raynodes/v2raynodes.github.io |
-| 31 | https://raw.githubusercontent.com/zhuhaiuk/free-nodes/main/clash_config.yaml | clash-yaml | zhuhaiuk/free-nodes |
+| 22 | https://raw.githubusercontent.com/v2raynodes/v2raynodes.github.io/main/uploads/2026/12/4-20261208.txt | base64 | v2raynodes/v2raynodes.github.io |
+| 23 | https://raw.githubusercontent.com/v2raynodes/v2raynodes.github.io/main/uploads/2026/12/4-20261209.txt | base64 | v2raynodes/v2raynodes.github.io |
+| 24 | https://raw.githubusercontent.com/v2raynodes/v2raynodes.github.io/main/uploads/2026/12/4-20261210.txt | base64 | v2raynodes/v2raynodes.github.io |
+| 25 | https://raw.githubusercontent.com/v2raynodes/v2raynodes.github.io/main/uploads/2026/12/4-20261211.txt | base64 | v2raynodes/v2raynodes.github.io |
+| 26 | https://raw.githubusercontent.com/v2raynodes/v2raynodes.github.io/main/uploads/2026/12/4-20261212.txt | base64 | v2raynodes/v2raynodes.github.io |
+| 27 | https://raw.githubusercontent.com/v2raynodes/v2raynodes.github.io/main/uploads/2026/12/4-20261213.txt | base64 | v2raynodes/v2raynodes.github.io |
+| 28 | https://v2raynodes.github.io/uploads/2026/12/0-20261213.txt | plain-nodes | v2raynodes/v2raynodes.github.io |
+| 29 | https://v2raynodes.github.io/uploads/2026/12/0-20261213.yaml | clash-yaml | v2raynodes/v2raynodes.github.io |
+| 30 | https://v2raynodes.github.io/uploads/2026/12/1-20261213.txt | base64 | v2raynodes/v2raynodes.github.io |
+| 31 | https://v2raynodes.github.io/uploads/2026/12/1-20261213.yaml | clash-yaml | v2raynodes/v2raynodes.github.io |
+| 32 | https://v2raynodes.github.io/uploads/2026/12/2-20261213.txt | base64 | v2raynodes/v2raynodes.github.io |
+| 33 | https://v2raynodes.github.io/uploads/2026/12/2-20261213.yaml | clash-yaml | v2raynodes/v2raynodes.github.io |
+| 34 | https://v2raynodes.github.io/uploads/2026/12/3-20261213.txt | base64 | v2raynodes/v2raynodes.github.io |
+| 35 | https://v2raynodes.github.io/uploads/2026/12/3-20261213.yaml | clash-yaml | v2raynodes/v2raynodes.github.io |
+| 36 | https://v2raynodes.github.io/uploads/2026/12/4-20261213.txt | base64 | v2raynodes/v2raynodes.github.io |
+| 37 | https://raw.githubusercontent.com/zhuhaiuk/free-nodes/main/clash_config.yaml | clash-yaml | zhuhaiuk/free-nodes |

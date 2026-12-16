@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-12-16 15:20:56 (UTC+8)",
-  "count": 31,
+  "updated_at": "2026-12-16 15:37:50 (UTC+8)",
+  "count": 37,
   "subscriptions": [
     {
       "url": "https://raw.githubusercontent.com/Pawdroid/Free-servers/main/sub",
@@ -125,6 +125,42 @@
     {
       "url": "https://raw.githubusercontent.com/shaoyouvip/free/refs/heads/main/base64.txt",
       "source": "shaoyouvip/free",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/v2raynodes/v2raynodes.github.io/main/uploads/2026/12/4-20261208.txt",
+      "source": "v2raynodes/v2raynodes.github.io",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/v2raynodes/v2raynodes.github.io/main/uploads/2026/12/4-20261209.txt",
+      "source": "v2raynodes/v2raynodes.github.io",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/v2raynodes/v2raynodes.github.io/main/uploads/2026/12/4-20261210.txt",
+      "source": "v2raynodes/v2raynodes.github.io",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/v2raynodes/v2raynodes.github.io/main/uploads/2026/12/4-20261211.txt",
+      "source": "v2raynodes/v2raynodes.github.io",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/v2raynodes/v2raynodes.github.io/main/uploads/2026/12/4-20261212.txt",
+      "source": "v2raynodes/v2raynodes.github.io",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/v2raynodes/v2raynodes.github.io/main/uploads/2026/12/4-20261213.txt",
+      "source": "v2raynodes/v2raynodes.github.io",
       "format": "base64",
       "status": "ok"
     },
