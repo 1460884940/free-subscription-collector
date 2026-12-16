@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-免费 V2Ray/Clash 订阅地址采集器
+免费 V2Ray/Clash 订阅采集器 —— 输出【可用节点】
 
-功能：
-  1. 定时抓取若干 GitHub 仓库 README 与常见数据文件
-  2. 从文本中提取出"看起来像订阅地址"的 URL
-  3. 逐个验证（确认返回内容是订阅：base64 节点串 / Clash YAML / 明文节点行）
-  4. 去重后输出到 output/ 目录（txt / md / json）
+流程：
+  1. 从若干 GitHub 仓库发现并校验"订阅地址"
+  2. 逐个拉取订阅内容，解析出里面的每一条节点 URI
+     - 明文节点行：ss:// vmess:// vless:// trojan:// hysteria2:// ...
+     - base64 订阅：解码后再按明文解析（支持多层 base64）
+     - Clash / Mihomo YAML：解析 proxies: 列表并转换成节点 URI
+     - sing-box / JSON：解析 outbounds / proxies 数组
+  3. 结构化校验、去重，输出到 output/nodes.txt（一行一个节点 URI）
 
 仅使用 Python 标准库，无需 pip install。
 运行：python collect.py
@@ -22,8 +25,6 @@ import json
 import os
 import re
 import sys
-import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone, timedelta
@@ -53,14 +54,11 @@ EXTRA_FILES = [
     "byxiaoxi.txt", "kooker.jp.txt", "feed",
 ]
 
-UA = "Mozilla/5.0 (compatible; FreeSubCollector/1.0; +https://github.com)"
+UA = "Mozilla/5.0 (compatible; FreeSubCollector/2.0; +https://github.com)"
 
 TIMEOUT = 15           # 单个请求超时秒数
 MAX_WORKERS = 12       # 并发验证线程数
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
-
-# 抓取 README 时，正文中出现这些词的文件名才会被当作"额外数据文件"继续抓
-# （留空表示 EXTRA_FILES 全部都试）
 
 # ---------------------------------------------------------------------------
 # 工具函数
@@ -77,8 +75,7 @@ def fetch(url: str, timeout: int = TIMEOUT) -> str | None:
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read(2 * 1024 * 1024)  # 最多读 2MB，防止异常大文件
-        # 先按 utf-8，失败退回 latin-1（订阅文本一般都能解）
+            raw = resp.read(4 * 1024 * 1024)  # 最多读 4MB
         try:
             return raw.decode("utf-8")
         except UnicodeDecodeError:
@@ -89,6 +86,22 @@ def fetch(url: str, timeout: int = TIMEOUT) -> str | None:
 
 def raw_url(repo: str, branch: str, path: str) -> str:
     return f"https://raw.githubusercontent.com/{repo}/{branch}/{path}"
+
+
+def b64decode_loose(s: str) -> str | None:
+    """宽松 base64 解码：自动补 padding，兼容 urlsafe 变体。"""
+    compact = re.sub(r"\s+", "", s or "")
+    if len(compact) < 8 or not re.fullmatch(r"[A-Za-z0-9+/=_-]+", compact):
+        return None
+    for candidate in (compact, compact.replace("-", "+").replace("_", "/")):
+        for pad in ("", "=", "==", "==="):
+            try:
+                dec = base64.b64decode(candidate + pad, validate=True).decode("utf-8", "ignore")
+                if dec.strip():
+                    return dec
+            except (binascii.Error, ValueError):
+                continue
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -106,15 +119,13 @@ def api_json(url: str) -> object | None:
 
 def discover_latest_files(repo: str, branch: str, directory: str,
                           extensions: tuple[str, ...], limit: int = 12) -> list[str]:
-    """列出 directory 下指定扩展名的文件，按名字（日期）倒序取最新 limit 个，
-    返回 GitHub API 的 download_url。"""
+    """列出 directory 下指定扩展名的文件，按名字（日期）倒序取最新 limit 个。"""
     api = f"https://api.github.com/repos/{repo}/contents/{directory}?ref={branch}"
     data = api_json(api)
     if not isinstance(data, list):
         return []
     files = [d for d in data
              if d.get("type") == "file" and d.get("name", "").lower().endswith(extensions)]
-    # 文件名通常形如 0-20261213.yaml，按名字倒序即最新在前
     files.sort(key=lambda d: d.get("name", ""), reverse=True)
     urls = []
     for d in files[:limit]:
@@ -135,23 +146,20 @@ def find_readme(repo: str) -> tuple[str, str] | None:
 
 
 # ---------------------------------------------------------------------------
-# URL 提取
+# 订阅地址发现
 # ---------------------------------------------------------------------------
 
 URL_RE = re.compile(r"https?://[^\s<>\"'`)\]}，。；]+", re.IGNORECASE)
 
-# 明显不是订阅、直接排除的域名/关键词
 SKIP_DOMAINS = (
     "img.shields.io", "star-history.com", "visitor-badge", "shields.io",
-    "t.me", "telegram.me", "greasyfork.org", "github.com/",  # github 普通页面
+    "t.me", "telegram.me", "greasyfork.org", "github.com/",
 )
 SKIP_KEYWORDS = (
     "register", "code=", "#/register", "path=register", "download",
     "release", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp",
     "blog.", "wiki", "tutorial", "client", "guide",
 )
-
-# 订阅候选关键词（命中其一即保留做验证）
 SUB_KEYWORDS = (
     "sub", "node", "v2ray", "clash", "yaml", "yml", "feed", "share",
     "free", "pool", "mihomo", "singbox", "base64", "list.txt",
@@ -165,115 +173,404 @@ def extract_urls(text: str, source: str) -> list[dict]:
     for m in URL_RE.finditer(text or ""):
         url = m.group(0).rstrip(".,;:!?)]}）】》")
         low = url.lower()
-
-        # 排除非订阅
         if any(d in low for d in SKIP_DOMAINS):
-            # raw.githubusercontent.com 例外单独放行（它在下面 SUB_KEYWORDS 里）
             if "raw.githubusercontent.com" not in low:
                 continue
         if any(k in low for k in SKIP_KEYWORDS) and "raw.githubusercontent.com" not in low:
             continue
-        # 必须像订阅
         if not any(k in low for k in SUB_KEYWORDS):
             continue
-        # 去掉常见 markdown 尾巴
-        if url.endswith(")"):
-            url = url[:-1]
-
         found.setdefault(url, {"url": url, "source": source})
     return list(found.values())
 
 
 # ---------------------------------------------------------------------------
-# 订阅验证
+# 节点解析（核心改造）
 # ---------------------------------------------------------------------------
 
-NODE_SCHEMES = ("ss://", "vmess://", "vless://", "trojan://", "hysteria://",
-                "hysteria2://", "hy2://", "tuic://", "ssr://")
+# 真正的节点协议（不含 http/https，避免把普通 URL 当节点）
+NODE_SCHEMES = (
+    "ss://", "ssr://", "vmess://", "vless://", "trojan://",
+    "hysteria://", "hysteria2://", "hy2://", "tuic://",
+    "socks5://", "socks4://",
+)
+
+# 明显无效的占位主机 / 文档示例网段（RFC 5737 / 3849）
+BAD_HOSTS = (
+    "127.0.0.1", "0.0.0.0", "localhost", "example.com", "example.org",
+    "1.2.3.4", "8.8.8.8", "your.server", "server.com", "0.0.0.0:0",
+    "192.0.2.", "198.51.100.", "203.0.113.", "2001:db8",
+    "127.0.0.", "10.0.0.1:1", "node.example", "xxx.xxx.xxx",
+)
 
 
-def looks_like_subscription(text: str) -> str | None:
-    """判断文本是否是订阅内容，返回格式标识或 None。"""
-    if not text:
+def clean_uri(line: str) -> str | None:
+    """清洗一条节点 URI，修 base64 padding，剔除明显垃圾。"""
+    s = line.strip().lstrip("\ufeff").strip()
+    s = s.rstrip(",;）。】》`")
+    if not s.startswith(NODE_SCHEMES):
         return None
-    head = text[:800]
+    # 给 vmess/ssr 的 base64 主体补 padding
+    scheme, sep, body = s.partition("://")
+    if sep and scheme in ("vmess", "ssr"):
+        # 片段可能带 ? 或 #，base64 只取到第一个 # 之前（vmess 通常整段就是 base64）
+        core = body.split("#", 1)[0]
+        compact = re.sub(r"\s+", "", core)
+        for pad in ("", "=", "==", "==="):
+            try:
+                base64.b64decode(compact + pad, validate=True)
+                s = scheme + "://" + compact + pad + ("#" + body.split("#", 1)[1] if "#" in body else "")
+                break
+            except (binascii.Error, ValueError):
+                continue
+    low = s.lower()
+    if any(h in low for h in BAD_HOSTS):
+        return None
+    if len(s) < 15:
+        return None
+    return s
 
-    # 1) Clash / Mihomo YAML
-    if "proxies:" in text and ("proxy-groups:" in text or "rules:" in text):
-        return "clash-yaml"
 
-    # 2) 明文节点行
-    for line in text.splitlines()[:50]:
-        ls = line.strip().lower()
-        if any(ls.startswith(s) for s in NODE_SCHEMES):
-            return "plain-nodes"
+def _unquote(v: str) -> str:
+    v = (v or "").strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+        return v[1:-1]
+    if " #" in v:
+        v = v.split(" #", 1)[0].strip()
+    return v
 
-    # 3) base64 订阅（整段解码后是节点行）
-    compact = re.sub(r"\s+", "", head)
-    if re.fullmatch(r"[A-Za-z0-9+/=_-]{40,}", compact):
-        for candidate in (compact,):
-            for pad in ("", "=", "==", "==="):
-                try:
-                    dec = base64.b64decode(candidate + pad, validate=True).decode("utf-8", "ignore")
-                except (binascii.Error, ValueError):
-                    # 试 url-safe base64
-                    try:
-                        dec = base64.urlsafe_b64decode(candidate + pad).decode("utf-8", "ignore")
-                    except Exception:
-                        continue
-                if any(s in dec.lower() for s in NODE_SCHEMES):
-                    return "base64"
+
+def parse_yaml_proxies(text: str) -> list[dict]:
+    """用缩进解析 Clash/Mihomo YAML 的 proxies: 列表（不依赖 PyYAML）。"""
+    out: list[dict] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        m = re.match(r"^(\s*)proxies:\s*(#.*)?$", lines[i])
+        if not m:
+            i += 1
+            continue
+        base_indent = len(m.group(1))
+        i += 1
+        current: dict | None = None
+        item_indent = -1
+        while i < len(lines):
+            ln = lines[i]
+            if not ln.strip() or ln.lstrip().startswith("#"):
+                i += 1
+                continue
+            indent = len(ln) - len(ln.lstrip(" "))
+            if indent <= base_indent:
+                break
+            stripped = ln.strip()
+            if stripped.startswith("- "):
+                if current:
+                    out.append(current)
+                current = {}
+                item_indent = indent
+                rest = stripped[2:].strip()
+                if rest:
+                    k, _, v = rest.partition(":")
+                    current[k.strip()] = _unquote(v)
+            elif stripped == "-":
+                if current:
+                    out.append(current)
+                current = {}
+                item_indent = indent
+            elif current is not None and indent > item_indent:
+                k, _, v = stripped.partition(":")
+                if k.strip():
+                    current[k.strip()] = _unquote(v)
+            i += 1
+        if current:
+            out.append(current)
+    return out
+
+
+def _frag(name: str) -> str:
+    """节点名片段：保留可读文字（emoji/中文/空格/竖线），只去掉换行和 #。"""
+    return re.sub(r"[\r\n\t#]+", " ", (name or "").strip())
+
+
+def _port(p: dict) -> str | None:
+    v = p.get("port")
+    try:
+        n = int(str(v).strip())
+        return str(n) if 0 < n < 65536 else None
+    except (ValueError, TypeError):
+        return None
+
+
+def proxy_to_uri(p: dict) -> str | None:
+    """把一个 Clash/sing-box 代理对象转换成节点 URI。"""
+    typ = str(p.get("type") or "").strip().lower()
+    server = str(p.get("server") or p.get("address") or p.get("add") or "").strip()
+    port = _port(p)
+    if not server or not port or not typ:
+        return None
+    name = str(p.get("name") or p.get("remarks") or p.get("tag") or "").strip()
+    frag = _frag(name)
+
+    # Shadowsocks
+    if typ in ("ss", "shadowsocks"):
+        method = str(p.get("cipher") or p.get("method") or "aes-256-gcm").strip()
+        password = str(p.get("password") or "").strip()
+        userinfo = base64.b64encode(f"{method}:{password}".encode()).decode().rstrip("=")
+        uri = f"ss://{userinfo}@{server}:{port}"
+        plugin = p.get("plugin")
+        if plugin:
+            uri += "?plugin=" + urllib.parse.quote(str(plugin), safe="")
+        if frag:
+            uri += "#" + frag
+        return uri
+
+    # VMess（v2rayN 风格 base64 JSON）
+    if typ == "vmess":
+        obj = {
+            "v": "2",
+            "ps": name,
+            "add": server,
+            "port": int(port),
+            "id": str(p.get("uuid") or p.get("id") or "").strip(),
+            "aid": int(p.get("alterId") or p.get("aid") or 0),
+            "net": str(p.get("network") or p.get("net") or "tcp").strip(),
+            "type": str(p.get("cipher") or p.get("scy") or "auto").strip(),
+            "host": str(p.get("host") or p.get("Host") or "").strip(),
+            "path": str(p.get("path") or "").strip(),
+            "tls": "tls" if str(p.get("tls", "")).lower() in ("true", "tls", "1") else "",
+            "sni": str(p.get("sni") or p.get("servername") or "").strip(),
+        }
+        if not obj["id"]:
+            return None
+        blob = base64.b64encode(
+            json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        ).decode()
+        return "vmess://" + blob
+
+    # VLESS
+    if typ == "vless":
+        uid = str(p.get("uuid") or p.get("id") or "").strip()
+        if not uid:
+            return None
+        q = {
+            "encryption": str(p.get("encryption") or "none").strip(),
+            "security": "tls" if str(p.get("tls", "")).lower() in ("true", "tls", "1")
+                        else str(p.get("security") or "none").strip(),
+            "type": str(p.get("network") or p.get("net") or "tcp").strip(),
+        }
+        for src, dst in (("host", "host"), ("Host", "host"), ("path", "path"),
+                         ("sni", "sni"), ("servername", "sni"), ("flow", "flow")):
+            if p.get(src):
+                q[dst] = str(p[src]).strip()
+        query = urllib.parse.urlencode(q)
+        return f"vless://{uid}@{server}:{port}?{query}" + (f"#{frag}" if frag else "")
+
+    # Trojan
+    if typ == "trojan":
+        password = str(p.get("password") or "").strip()
+        if not password:
+            return None
+        q = {}
+        for src, dst in (("sni", "sni"), ("servername", "sni"), ("host", "host"),
+                         ("alpn", "alpn"), ("path", "path")):
+            if p.get(src):
+                q[dst] = str(p[src]).strip()
+        query = urllib.parse.urlencode(q)
+        return (f"trojan://{urllib.parse.quote(password, safe='')}@{server}:{port}"
+                + (f"?{query}" if query else "") + (f"#{frag}" if frag else ""))
+
+    # Hysteria / Hysteria2
+    if typ in ("hysteria", "hysteria2", "hy2"):
+        password = str(p.get("password") or p.get("auth") or "").strip()
+        q = {}
+        for src, dst in (("sni", "sni"), ("servername", "sni"), ("alpn", "alpn"),
+                         ("obfs", "obfs"), ("up", "up"), ("down", "down")):
+            if p.get(src):
+                q[dst] = str(p[src]).strip()
+        scheme = "hysteria2" if typ in ("hysteria2", "hy2") else "hysteria"
+        query = urllib.parse.urlencode(q)
+        return (f"{scheme}://{urllib.parse.quote(password, safe='')}@{server}:{port}"
+                + (f"?{query}" if query else "") + (f"#{frag}" if frag else ""))
+
+    # TUIC
+    if typ == "tuic":
+        uid = str(p.get("uuid") or p.get("id") or "").strip()
+        password = str(p.get("password") or p.get("token") or "").strip()
+        if not uid or not password:
+            return None
+        q = {}
+        for src, dst in (("sni", "sni"), ("servername", "sni"), ("alpn", "alpn")):
+            if p.get(src):
+                q[dst] = str(p[src]).strip()
+        query = urllib.parse.urlencode(q)
+        return (f"tuic://{uid}:{urllib.parse.quote(password, safe='')}@{server}:{port}"
+                + (f"?{query}" if query else "") + (f"#{frag}" if frag else ""))
+
+    # SSR
+    if typ == "ssr":
+        method = str(p.get("cipher") or p.get("method") or "aes-256-cfb").strip()
+        protocol = str(p.get("protocol") or "auth_sha1_v4").strip()
+        obfs = str(p.get("obfs") or "tls1.2_ticket_auth").strip()
+        password = str(p.get("password") or "").strip()
+        core = f"{server}:{port}:{protocol}:{method}:{obfs}:{base64.b64encode(password.encode()).decode().rstrip('=')}"
+        extra = ""
+        if name:
+            extra = "/?remarks=" + base64.b64encode(name.encode()).decode().rstrip("=")
+        return "ssr://" + base64.b64encode((core + extra).encode()).decode().rstrip("=")
 
     return None
+
+
+def extract_nodes(text: str, depth: int = 0) -> list[str]:
+    """从任意订阅内容中解析出节点 URI 列表。"""
+    if not text or depth > 2:
+        return []
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def add(uri: str | None) -> None:
+        if uri and uri not in seen:
+            seen.add(uri)
+            found.append(uri)
+
+    # 1) 明文节点行
+    for line in text.splitlines():
+        add(clean_uri(line))
+
+    # 2) Clash / Mihomo YAML
+    #    有些订阅把整段 YAML 再 base64 一次（开头 'proxies:' 看不到），
+    #    这里在任何分支都先扫一遍 YAML proxies，不从属于顶层 if。
+    for p in parse_yaml_proxies(text):
+        add(clean_uri(proxy_to_uri(p) or ""))
+
+    # 3) JSON（sing-box / 自定义）
+    stripped = text.strip()
+    if stripped.startswith(("{", "[")):
+        try:
+            data = json.loads(stripped)
+            objs: list[dict] = []
+            if isinstance(data, dict):
+                for key in ("outbounds", "proxies", "nodes", "list"):
+                    v = data.get(key)
+                    if isinstance(v, list):
+                        objs += [x for x in v if isinstance(x, dict)]
+            elif isinstance(data, list):
+                objs = [x for x in data if isinstance(x, dict)]
+            for p in objs:
+                # sing-box 的 outbounds 用 type+server+server_port
+                if "server_port" in p and "port" not in p:
+                    p = dict(p, port=p["server_port"])
+                add(clean_uri(proxy_to_uri(p) or ""))
+        except (ValueError, TypeError):
+            pass
+
+    # 4) base64 订阅：即使已经解析出明文节点，也可能还藏着一份 base64 YAML
+    #    （例如 Pawdroid 订阅：顶部明文 ss:// + 末尾 base64 的完整 Clash YAML）。
+    #    因此对任意 base64 行/整段都解码再扫，收集所有节点。
+    def from_base64(blob: str, nesting: int) -> list[str]:
+        if nesting > 2:
+            return []
+        decoded = b64decode_loose(blob)
+        if not decoded:
+            return []
+        got: list[str] = []
+        for line in decoded.splitlines():
+            u = clean_uri(line.strip())
+            if u:
+                got.append(u)
+        for p in parse_yaml_proxies(decoded):
+            u = clean_uri(proxy_to_uri(p) or "")
+            if u:
+                got.append(u)
+        if not got:
+            # 可能是多层 base64 / 或 base64 里还是订阅文本
+            for line in decoded.splitlines():
+                got.extend(from_base64(line.strip(), nesting + 1))
+        return got
+
+    # 4a) 先看逐行的 base64 块（长串）
+    for line in text.splitlines():
+        compact = re.sub(r"\s+", "", line)
+        if len(compact) >= 40 and re.fullmatch(r"[A-Za-z0-9+/=_-]+", compact):
+            for u in from_base64(compact, 0):
+                add(u)
+    # 4b) 整段 base64（纯 base64 订阅）
+    if not found:
+        for u in from_base64(re.sub(r"\s+", "", text), 0):
+            add(u)
+
+    return found
+
+
+def node_key(uri: str) -> str:
+    """节点去重键：忽略节点名，只看协议+认证+地址+端口。"""
+    if uri.startswith("vmess://"):
+        dec = b64decode_loose(uri[len("vmess://"):].split("#", 1)[0])
+        if dec:
+            try:
+                o = json.loads(dec)
+                return f"vmess:{o.get('add')}:{o.get('port')}:{o.get('id')}"
+            except (ValueError, TypeError):
+                pass
+    if uri.startswith("ssr://"):
+        return uri
+    return uri.split("#", 1)[0]
+
+
+def detect_format(text: str) -> str:
+    if "proxies:" in text and ("proxy-groups:" in text or "rules:" in text):
+        return "clash-yaml"
+    head = text[:800]
+    compact = re.sub(r"\s+", "", head)
+    if re.fullmatch(r"[A-Za-z0-9+/=_-]{40,}", compact):
+        return "base64"
+    return "plain-nodes"
 
 
 def validate(item: dict) -> dict | None:
-    """抓取并验证一个候选订阅，成功返回带 format 的 dict。"""
+    """抓取并解析一个订阅，返回其中的节点列表。"""
     url = item["url"]
     content = fetch(url)
-    fmt = looks_like_subscription(content) if content else None
-    if fmt:
-        return {
-            "url": url,
-            "source": item.get("source", ""),
-            "format": fmt,
-            "status": "ok",
-        }
-    return None
+    if not content:
+        return None
+    nodes = extract_nodes(content)
+    if not nodes:
+        return None
+    return {
+        "url": url,
+        "source": item.get("source", ""),
+        "format": detect_format(content),
+        "status": "ok",
+        "nodes": nodes,
+    }
 
 
 # ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
 
-def collect() -> list[dict]:
+def collect() -> tuple[list[dict], list[dict]]:
     candidates: dict[str, dict] = {}
 
     for repo in REPOS:
         log(f"采集仓库: {repo}")
         found = find_readme(repo)
         if not found:
-            log(f"  ! 未取到 README，跳过")
+            log("  ! 未取到 README，跳过")
             continue
         branch, readme = found
 
-        # 1) README 里出现的订阅 URL
         for it in extract_urls(readme, repo):
             candidates.setdefault(it["url"], it)
 
-        # 2) 额外数据文件（预设清单）
         for fname in EXTRA_FILES:
             u = raw_url(repo, branch, fname)
             candidates.setdefault(u, {"url": u, "source": repo})
 
-        # 3) 对按日期归档的仓库，动态发现最新文件（避免README里写死日期过期）
         date_archives = {
-            "v2raynodes/v2raynodes.github.io": [
-                "uploads/2026/12",  # 兜底：本月目录；下面会尝试从README推断
-            ],
+            "v2raynodes/v2raynodes.github.io": ["uploads/2026/12"],
         }
         if repo in date_archives:
-            # 从 README 里出现的 uploads/YYYY/MM 路径自动推断目录
             dirs = set(re.findall(r"uploads/(\d{4}/\d{1,2})", readme))
             target_dirs = [f"uploads/{d}" for d in dirs] or date_archives[repo]
             for directory in target_dirs:
@@ -283,7 +580,7 @@ def collect() -> list[dict]:
 
         log(f"  累计候选 {len(candidates)} 条")
 
-    log(f"共发现 {len(candidates)} 条候选订阅，开始并发验证…")
+    log(f"共发现 {len(candidates)} 条候选订阅，开始并发拉取并解析节点…")
 
     valid: list[dict] = []
     items = list(candidates.values())
@@ -297,59 +594,81 @@ def collect() -> list[dict]:
             except Exception:
                 pass
             if i % 20 == 0:
-                log(f"  已验证 {i}/{len(items)}，有效 {len(valid)}")
+                log(f"  已验证 {i}/{len(items)}，有效订阅 {len(valid)}")
 
-    # 按 URL 去重（验证阶段已按候选去重，这里保险）
-    seen = set()
-    unique = []
-    for r in valid:
-        if r["url"] in seen:
+    valid.sort(key=lambda x: (x["source"], x["url"]))
+
+    # 汇总节点并按"协议+认证+地址+端口"去重（保留带名字的第一次出现）
+    all_nodes: list[dict] = []
+    for sub in valid:
+        for uri in sub["nodes"]:
+            all_nodes.append({
+                "uri": uri,
+                "subscription": sub["url"],
+                "source": sub["source"],
+                "format": sub["format"],
+            })
+
+    seen: set[str] = set()
+    unique_nodes: list[dict] = []
+    for n in all_nodes:
+        key = node_key(n["uri"])
+        if key in seen:
             continue
-        seen.add(r["url"])
-        unique.append(r)
+        seen.add(key)
+        unique_nodes.append(n)
 
-    unique.sort(key=lambda x: (x["source"], x["url"]))
-    return unique
+    log(f"解析出节点 {len(all_nodes)} 条，去重后 {len(unique_nodes)} 条")
+    return valid, unique_nodes
 
 
-def write_outputs(results: list[dict]) -> None:
+def write_outputs(subs: list[dict], nodes: list[dict]) -> None:
     os.makedirs(OUT_DIR, exist_ok=True)
     ts = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S (UTC+8)")
 
-    # 1) 纯文本（可直接导入）
+    # 1) 主交付物：节点 URI，一行一个，可直接导入客户端
+    nodes_path = os.path.join(OUT_DIR, "nodes.txt")
+    with open(nodes_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(n["uri"] for n in nodes) + ("\n" if nodes else ""))
+
+    # 2) 节点明细表
+    md_path = os.path.join(OUT_DIR, "nodes.md")
+    with open(md_path, "w", encoding="utf-8") as f:
+        f.write("# 可用节点列表\n\n")
+        f.write(f"> 更新时间：{ts}　共 **{len(nodes)}** 个去重节点　（来源订阅 {len(subs)} 个）\n\n")
+        f.write("| # | 节点 URI | 来源订阅 |\n|---|----------|----------|\n")
+        for i, n in enumerate(nodes, 1):
+            uri = n["uri"].replace("|", "\\|")
+            src = n["subscription"].replace("|", "\\|")
+            f.write(f"| {i} | `{uri}` | {src} |\n")
+
+    # 3) 订阅地址列表（保留，方便追溯）
     txt_path = os.path.join(OUT_DIR, "subscriptions.txt")
     with open(txt_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(r["url"] for r in results) + ("\n" if results else ""))
+        f.write("\n".join(s["url"] for s in subs) + ("\n" if subs else ""))
 
-    # 2) Markdown 表格（带来源、格式）
-    md_path = os.path.join(OUT_DIR, "subscriptions.md")
-    with open(md_path, "w", encoding="utf-8") as f:
-        f.write("# 免费 V2Ray / Clash 订阅地址列表\n\n")
-        f.write(f"> 自动采集时间：{ts}\n")
-        f.write(f"> 共 **{len(results)}** 条经校验有效的订阅地址。\n\n")
-        f.write("| # | 订阅地址 | 格式 | 来源仓库 |\n")
-        f.write("|---|----------|------|----------|\n")
-        for i, r in enumerate(results, 1):
-            url = r["url"].replace("|", "\\|")
-            f.write(f"| {i} | {url} | {r['format']} | {r['source']} |\n")
-
-    # 3) JSON（结构化，方便程序消费）
+    # 4) 结构化 JSON
     json_path = os.path.join(OUT_DIR, "result.json")
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump({
             "updated_at": ts,
-            "count": len(results),
-            "subscriptions": results,
+            "node_count": len(nodes),
+            "nodes": nodes,
+            "subscription_count": len(subs),
+            "subscriptions": [
+                {k: v for k, v in s.items() if k != "nodes"} | {"node_count": len(s["nodes"])}
+                for s in subs
+            ],
         }, f, ensure_ascii=False, indent=2)
 
-    log(f"输出完成：{txt_path} / {md_path} / {json_path}")
+    log(f"输出完成：{nodes_path} / {md_path} / {txt_path} / {json_path}")
 
 
 def main() -> int:
-    log("=== 免费订阅地址采集开始 ===")
-    results = collect()
-    log(f"有效订阅共 {len(results)} 条")
-    write_outputs(results)
+    log("=== 免费节点采集开始 ===")
+    subs, nodes = collect()
+    log(f"有效订阅 {len(subs)} 个，可用节点 {len(nodes)} 个")
+    write_outputs(subs, nodes)
     log("=== 完成 ===")
     return 0
 
