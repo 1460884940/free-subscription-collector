@@ -1,0 +1,192 @@
+{
+  "updated_at": "2026-12-16 14:09:11 (UTC+8)",
+  "count": 31,
+  "subscriptions": [
+    {
+      "url": "https://raw.githubusercontent.com/Pawdroid/Free-servers/main/sub",
+      "source": "Pawdroid/Free-servers",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://sub.shadowsharing.com/sub",
+      "source": "Pawdroid/Free-servers",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://cdn.jsdelivr.net/gh/chengaopan/AutoMergePublicNodes@master/list.txt",
+      "source": "chengaopan/AutoMergePublicNodes",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://fastly.jsdelivr.net/gh/chengaopan/AutoMergePublicNodes@master/list.txt",
+      "source": "chengaopan/AutoMergePublicNodes",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://gcore.jsdelivr.net/gh/chengaopan/AutoMergePublicNodes@master/list.txt",
+      "source": "chengaopan/AutoMergePublicNodes",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/main/list.txt",
+      "source": "chengaopan/AutoMergePublicNodes",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/list.meta.yml",
+      "source": "chengaopan/AutoMergePublicNodes",
+      "format": "clash-yaml",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/list.txt",
+      "source": "chengaopan/AutoMergePublicNodes",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://testingcf.jsdelivr.net/gh/chengaopan/AutoMergePublicNodes@master/list.txt",
+      "source": "chengaopan/AutoMergePublicNodes",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/clashfreenodecom/clashfreenode.com/main/feed/clash-20261215.yaml",
+      "source": "clashfreenodecom/clashfreenode.com",
+      "format": "clash-yaml",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/clashfreenodecom/clashfreenode.com/main/feed/v2ray-20261215.txt",
+      "source": "clashfreenodecom/clashfreenode.com",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/free-nodes/v2rayfree/main/sub",
+      "source": "free-nodes/v2rayfree",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/kooker/FreeSubsCheck/main/base64.txt",
+      "source": "kooker/FreeSubsCheck",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/kooker/FreeSubsCheck/main/byxiaoxi.txt",
+      "source": "kooker/FreeSubsCheck",
+      "format": "plain-nodes",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/kooker/FreeSubsCheck/main/kooker.jp.txt",
+      "source": "kooker/FreeSubsCheck",
+      "format": "plain-nodes",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/kooker/FreeSubsCheck/main/mihomo.yaml",
+      "source": "kooker/FreeSubsCheck",
+      "format": "clash-yaml",
+      "status": "ok"
+    },
+    {
+      "url": "https://d.zrfme.com/vless-base64",
+      "source": "shaoyouvip/free",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://d.zrfme.com/vless-mihomo",
+      "source": "shaoyouvip/free",
+      "format": "clash-yaml",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/shaoyouvip/free/main/base64.txt",
+      "source": "shaoyouvip/free",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/shaoyouvip/free/main/mihomo.yaml",
+      "source": "shaoyouvip/free",
+      "format": "clash-yaml",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/shaoyouvip/free/refs/heads/main/base64.txt",
+      "source": "shaoyouvip/free",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://v2raynodes.github.io/uploads/2026/12/0-20261213.txt",
+      "source": "v2raynodes/v2raynodes.github.io",
+      "format": "plain-nodes",
+      "status": "ok"
+    },
+    {
+      "url": "https://v2raynodes.github.io/uploads/2026/12/0-20261213.yaml",
+      "source": "v2raynodes/v2raynodes.github.io",
+      "format": "clash-yaml",
+      "status": "ok"
+    },
+    {
+      "url": "https://v2raynodes.github.io/uploads/2026/12/1-20261213.txt",
+      "source": "v2raynodes/v2raynodes.github.io",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://v2raynodes.github.io/uploads/2026/12/1-20261213.yaml",
+      "source": "v2raynodes/v2raynodes.github.io",
+      "format": "clash-yaml",
+      "status": "ok"
+    },
+    {
+      "url": "https://v2raynodes.github.io/uploads/2026/12/2-20261213.txt",
+      "source": "v2raynodes/v2raynodes.github.io",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://v2raynodes.github.io/uploads/2026/12/2-20261213.yaml",
+      "source": "v2raynodes/v2raynodes.github.io",
+      "format": "clash-yaml",
+      "status": "ok"
+    },
+    {
+      "url": "https://v2raynodes.github.io/uploads/2026/12/3-20261213.txt",
+      "source": "v2raynodes/v2raynodes.github.io",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://v2raynodes.github.io/uploads/2026/12/3-20261213.yaml",
+      "source": "v2raynodes/v2raynodes.github.io",
+      "format": "clash-yaml",
+      "status": "ok"
+    },
+    {
+      "url": "https://v2raynodes.github.io/uploads/2026/12/4-20261213.txt",
+      "source": "v2raynodes/v2raynodes.github.io",
+      "format": "base64",
+      "status": "ok"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/zhuhaiuk/free-nodes/main/clash_config.yaml",
+      "source": "zhuhaiuk/free-nodes",
+      "format": "clash-yaml",
+      "status": "ok"
+    }
+  ]
+}
