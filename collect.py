@@ -204,8 +204,30 @@ BAD_HOSTS = (
 )
 
 
+def normalize_fragment(s: str) -> str:
+    """把 URI 的 #fragment（节点名）统一成可安全导入的百分号编码形式。
+
+    很多客户端（shadowrocket / sing-box / v2rayN 等）要求 fragment 必须是
+    ASCII；节点名里直接放中文/emoji/空格会导致导入失败。这里的行为与用户在
+    Pawdroid/Free-servers 订阅里看到的一致：非 ASCII 与空格都变成 %XX/+。
+    """
+    if "#" not in s:
+        return s
+    head, frag = s.split("#", 1)
+    # 先解码一次再统一编码，避免二次编码。
+    # 用 unquote_plus：订阅传统上 fragment 里的 '+' 就是空格，
+    # 这样再 quote_plus 时空格仍变回 '+'，与用户示例
+    # "#%E6%97%A5%E6%9C%AC+%E4%B8%9C..." 完全一致。
+    try:
+        frag = urllib.parse.unquote_plus(frag)
+    except (ValueError, UnicodeDecodeError):
+        pass
+    frag = urllib.parse.quote_plus(frag, safe="!$&'()*,-.:;=@_~")
+    return head + "#" + frag
+
+
 def clean_uri(line: str) -> str | None:
-    """清洗一条节点 URI，修 base64 padding，剔除明显垃圾。"""
+    """清洗一条节点 URI，修 base64 padding，统一 fragment 编码，剔除明显垃圾。"""
     s = line.strip().lstrip("\ufeff").strip()
     s = s.rstrip(",;）。】》`")
     if not s.startswith(NODE_SCHEMES):
@@ -228,6 +250,8 @@ def clean_uri(line: str) -> str | None:
         return None
     if len(s) < 15:
         return None
+    # 统一把节点名编码成百分号形式，保证客户端可导入
+    s = normalize_fragment(s)
     return s
 
 
@@ -321,7 +345,7 @@ def proxy_to_uri(p: dict) -> str | None:
         if plugin:
             uri += "?plugin=" + urllib.parse.quote(str(plugin), safe="")
         if frag:
-            uri += "#" + frag
+            uri += "#" + urllib.parse.quote_plus(frag, safe="!$&'()*,-.:;=@_~")
         return uri
 
     # VMess（v2rayN 风格 base64 JSON）
