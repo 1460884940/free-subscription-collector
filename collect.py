@@ -721,7 +721,8 @@ def write_outputs(subs: list[dict], nodes: list[dict], deleted_nodes: list[dict]
         if reason_counts:
             f.write("## 失败原因统计\n\n| 失败原因 | 数量 |\n|---|---|\n")
             for reason, cnt in sorted(reason_counts.items(), key=lambda x: -x[1]):
-                f.write(f"| {reason.replace('|', '\\|')} | {cnt} |\n")
+                safe_reason = reason.replace("|", "\\|")  # 不能在 f-string 表达式内写反斜杠（Python < 3.12）
+                f.write(f"| {safe_reason} | {cnt} |\n")
             f.write("\n")
         f.write("## 被删除节点明细\n\n| # | 节点 URI | 失败原因 |\n|---|---|---|\n")
         for i, d in enumerate(deleted_nodes, 1):
