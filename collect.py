@@ -60,6 +60,10 @@ TIMEOUT = 15           # 单个请求超时秒数
 MAX_WORKERS = 12       # 并发验证线程数
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
 
+# 节点探测开关：默认开启，只保留连通且可用的节点。
+# 如需临时关闭（例如只做订阅发现），设置环境变量 DISABLE_NODE_PROBE=1。
+ENABLE_NODE_PROBE = os.environ.get("DISABLE_NODE_PROBE", "").strip() != "1"
+
 # ---------------------------------------------------------------------------
 # 工具函数
 # ---------------------------------------------------------------------------
@@ -643,10 +647,23 @@ def collect() -> tuple[list[dict], list[dict]]:
         unique_nodes.append(n)
 
     log(f"解析出节点 {len(all_nodes)} 条，去重后 {len(unique_nodes)} 条")
-    return valid, unique_nodes
+
+    # 节点探测：逐一测试连通性与实际可用性，只保留通过的节点。
+    deleted_nodes: list[dict] = []
+    if ENABLE_NODE_PROBE and unique_nodes:
+        try:
+            import node_probe
+            log(f"开始探测 {len(unique_nodes)} 个节点（连通性 + 可用性）…")
+            unique_nodes, deleted_nodes = node_probe.probe_nodes(unique_nodes)
+            log(f"探测完成：保留 {len(unique_nodes)} 个，删除 {len(deleted_nodes)} 个")
+        except Exception as e:
+            # 探测模块异常时不应丢弃节点，保留原结果并如实记录
+            log(f"! 节点探测模块异常，保留全部去重节点: {type(e).__name__}: {e}")
+            deleted_nodes = []
+    return valid, unique_nodes, deleted_nodes
 
 
-def write_outputs(subs: list[dict], nodes: list[dict]) -> None:
+def write_outputs(subs: list[dict], nodes: list[dict], deleted_nodes: list[dict] | None = None) -> None:
     os.makedirs(OUT_DIR, exist_ok=True)
     ts = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S (UTC+8)")
 
@@ -678,6 +695,7 @@ def write_outputs(subs: list[dict], nodes: list[dict]) -> None:
             "updated_at": ts,
             "node_count": len(nodes),
             "nodes": nodes,
+            "probe_deleted_count": len(deleted_nodes or []),
             "subscription_count": len(subs),
             "subscriptions": [
                 {k: v for k, v in s.items() if k != "nodes"} | {"node_count": len(s["nodes"])}
@@ -687,12 +705,50 @@ def write_outputs(subs: list[dict], nodes: list[dict]) -> None:
 
     log(f"输出完成：{nodes_path} / {md_path} / {txt_path} / {json_path}")
 
+    # 5) 节点探测报告：保留数 / 删除数 / 每个被删节点的具体失败原因
+    deleted_nodes = deleted_nodes or []
+    report_path = os.path.join(OUT_DIR, "probe_report.md")
+    with open(report_path, "w", encoding="utf-8") as f:
+        f.write("# 节点探测报告\n\n")
+        f.write(f"> 更新时间：{ts}\n\n")
+        f.write(f"- 探测前节点数：**{len(nodes) + len(deleted_nodes)}**\n")
+        f.write(f"- 保留（连通且可用）：**{len(nodes)}**\n")
+        f.write(f"- 删除（超时/连接失败/格式无效/不可用）：**{len(deleted_nodes)}**\n\n")
+        reason_counts: dict[str, int] = {}
+        for d in deleted_nodes:
+            key = (d.get("failure_reason") or "未知原因").split(" (")[0]
+            reason_counts[key] = reason_counts.get(key, 0) + 1
+        if reason_counts:
+            f.write("## 失败原因统计\n\n| 失败原因 | 数量 |\n|---|---|\n")
+            for reason, cnt in sorted(reason_counts.items(), key=lambda x: -x[1]):
+                f.write(f"| {reason.replace('|', '\\|')} | {cnt} |\n")
+            f.write("\n")
+        f.write("## 被删除节点明细\n\n| # | 节点 URI | 失败原因 |\n|---|---|---|\n")
+        for i, d in enumerate(deleted_nodes, 1):
+            uri = d.get("uri", "").replace("|", "\\|")
+            reason = (d.get("failure_reason") or "").replace("|", "\\|")
+            f.write(f"| {i} | `{uri}` | {reason} |\n")
+
+    json_report_path = os.path.join(OUT_DIR, "probe_report.json")
+    with open(json_report_path, "w", encoding="utf-8") as f:
+        json.dump({
+            "updated_at": ts,
+            "before": len(nodes) + len(deleted_nodes),
+            "kept": len(nodes),
+            "deleted": len(deleted_nodes),
+            "deleted_nodes": [
+                {"uri": d.get("uri"), "reason": d.get("failure_reason")}
+                for d in deleted_nodes
+            ],
+        }, f, ensure_ascii=False, indent=2)
+    log(f"探测报告：{report_path} / {json_report_path}")
+
 
 def main() -> int:
     log("=== 免费节点采集开始 ===")
-    subs, nodes = collect()
-    log(f"有效订阅 {len(subs)} 个，可用节点 {len(nodes)} 个")
-    write_outputs(subs, nodes)
+    subs, nodes, deleted_nodes = collect()
+    log(f"有效订阅 {len(subs)} 个，可用节点 {len(nodes)} 个（探测删除 {len(deleted_nodes)} 个）")
+    write_outputs(subs, nodes, deleted_nodes)
     log("=== 完成 ===")
     return 0
 

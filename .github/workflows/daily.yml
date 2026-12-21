@@ -28,8 +28,17 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: 运行采集脚本
+      # 深度可用性测试（ss AEAD/CFB、vmess 真实转发）需要 cryptography；
+      # 安装失败时不影响采集，探测会自动降级为连通性验证。
+      - name: 安装节点测试依赖（可选）
+        run: pip install cryptography
+        continue-on-error: true
+
+      # collect.py 内置节点探测：采集 → 去重 → 逐一测试连通性与实际可用性，
+      # 只保留通过的节点，并输出 probe_report.md/.json（含每个被删节点的失败原因）。
+      - name: 运行采集脚本（含节点测试与去重）
         run: python collect.py
+        timeout-minutes: 60
 
       - name: 提交结果
         run: |
