@@ -1,9 +1,11 @@
 name: 每日采集免费订阅
 
 on:
-  schedule:
-    # UTC 时间，每天 02:00 = 北京时间 10:00
-    - cron: '0 2 * * *'
+  # 暂时暂停自动采集：注释掉 schedule，仅保留手动触发。
+  # 需要恢复每日自动运行时，取消下面 schedule 的注释即可。
+  # schedule:
+  #   # UTC 时间，每天 02:00 = 北京时间 10:00
+  #   - cron: '0 2 * * *'
   workflow_dispatch:  # 允许在 GitHub 页面手动点击运行
 
 permissions:
