@@ -35,15 +35,50 @@ from dataclasses import dataclass, asdict
 # 可调配置（全部只影响节点探测本身）
 # ---------------------------------------------------------------------------
 
-PROBE_CONNECT_TIMEOUT = 5.0     # TCP/UDP 连接超时（秒）
-PROBE_IO_TIMEOUT = 6.0          # 代理握手后读取响应超时（秒）
-PROBE_WORKERS = 48              # 并发探测线程数
-PROBE_TARGET_HOST = "1.1.1.1"   # 通过代理访问的测试目标
-PROBE_TARGET_PORT = 80
-PROBE_HTTP = (
-    f"GET / HTTP/1.0\r\nHost: {PROBE_TARGET_HOST}\r\n"
-    "User-Agent: FreeSubCollector-NodeProbe/1.0\r\nConnection: close\r\n\r\n"
-).encode("ascii")
+PROBE_CONNECT_TIMEOUT = float(os.environ.get("PROBE_CONNECT_TIMEOUT", "5.0"))
+PROBE_IO_TIMEOUT = float(os.environ.get("PROBE_IO_TIMEOUT", "6.0"))
+PROBE_WORKERS = int(os.environ.get("PROBE_WORKERS", "48"))
+
+# 探测目标可通过环境变量切换，便于对 x.com / google generate_204 等分别出报告。
+# 默认值保持原有行为（1.1.1.1:80 的 HTTP GET /）。
+PROBE_TARGET_SCHEME = os.environ.get("PROBE_TARGET_SCHEME", "http").strip().lower()
+PROBE_TARGET_HOST = os.environ.get("PROBE_TARGET_HOST", "1.1.1.1").strip()
+PROBE_TARGET_PORT = int(os.environ.get("PROBE_TARGET_PORT", "80"))
+PROBE_TARGET_PATH = os.environ.get("PROBE_TARGET_PATH", "/").strip() or "/"
+PROBE_HTTPS = PROBE_TARGET_SCHEME == "https"
+PROBE_TARGET_LABEL = (
+    f"{PROBE_TARGET_SCHEME}://{PROBE_TARGET_HOST}:{PROBE_TARGET_PORT}{PROBE_TARGET_PATH}"
+)
+
+
+def _probe_request_bytes() -> bytes:
+    """按目标协议生成 HTTP 请求；HTTP 目标沿用 1.0，HTTPS 用 1.1。"""
+    ver = "HTTP/1.1" if PROBE_HTTPS else "HTTP/1.0"
+    return (
+        f"GET {PROBE_TARGET_PATH} {ver}\r\n"
+        f"Host: {PROBE_TARGET_HOST}\r\n"
+        "User-Agent: FreeSubCollector-NodeProbe/2.0\r\n"
+        "Accept: */*\r\n"
+        "Connection: close\r\n\r\n"
+    ).encode("ascii")
+
+
+PROBE_HTTP = _probe_request_bytes()
+
+
+def _target_addr() -> bytes:
+    """代理协议中的目标地址字段（含 ATYP）：IPv4 用 0x01，域名用 0x03。"""
+    try:
+        return b"\x01" + socket.inet_aton(PROBE_TARGET_HOST)
+    except OSError:
+        h = PROBE_TARGET_HOST.encode("idna")
+        if len(h) > 255:
+            h = h[:255]
+        return b"\x03" + bytes([len(h)]) + h
+
+
+TARGET_ADDR = _target_addr()
+TARGET_PORT_BYTES = struct.pack("!H", PROBE_TARGET_PORT)
 
 BAD_HOSTS = (
     "127.0.0.1", "0.0.0.0", "localhost", "example.com", "example.org",
@@ -273,6 +308,130 @@ def _http_via_raw(sock: socket.socket) -> str:
     return "" if _check_http(sock.recv(128)) else "未收到有效的 HTTP 响应"
 
 
+def _tls_exchange(send_fn, recv_fn, sni: str, label: str) -> str:
+    """在任意代理隧道上完成 TLS 握手并发出 HTTP 请求。
+
+    用 ssl.MemoryBIO 而非 wrap_socket，因此不要求隧道是真正的 socket：
+    SOCKS5/SS/VLESS/Trojan 的隧道都能复用同一套逻辑。
+    """
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    try:
+        tls = ctx.wrap_bio(incoming, outgoing, server_hostname=sni)
+    except Exception as e:
+        return f"{label} TLS 初始化失败 ({type(e).__name__}: {e})"
+
+    def flush() -> None:
+        while True:
+            chunk = outgoing.read()
+            if not chunk:
+                break
+            send_fn(chunk)
+
+    try:
+        while True:
+            try:
+                tls.do_handshake()
+                break
+            except ssl.SSLWantReadError:
+                flush()
+                chunk = recv_fn(8192)
+                if not chunk:
+                    return f"{label} TLS 握手无响应"
+                incoming.write(chunk)
+            except ssl.SSLWantWriteError:
+                flush()
+
+        flush()
+        tls.write(PROBE_HTTP)
+        flush()
+
+        data = b""
+        for _ in range(64):
+            try:
+                part = tls.read(4096)
+                if not part:
+                    break
+                data += part
+                if b"\r\n" in data:
+                    break
+            except ssl.SSLWantReadError:
+                flush()
+                chunk = recv_fn(8192)
+                if not chunk:
+                    break
+                incoming.write(chunk)
+            except ssl.SSLWantWriteError:
+                flush()
+            except ssl.SSLZeroReturnError:
+                break
+        return "" if _check_http(data) else f"{label} 未收到有效的 HTTPS 响应"
+    except (socket.timeout, TimeoutError):
+        return f"{label} 代理测试超时"
+    except ssl.SSLError as e:
+        return f"{label} TLS 握手失败 ({e})"
+    except Exception as e:
+        return f"{label} 代理测试失败 ({type(e).__name__}: {e})"
+
+
+def _run_probe(label: str, send_fn, recv_fn) -> str:
+    """按当前目标协议（HTTP/HTTPS）走对应的请求流程。"""
+    if PROBE_HTTPS:
+        return _tls_exchange(send_fn, recv_fn, PROBE_TARGET_HOST, label)
+    try:
+        send_fn(PROBE_HTTP)
+        data = recv_fn(128)
+    except (socket.timeout, TimeoutError):
+        return f"{label} 代理测试超时"
+    except Exception as e:
+        return f"{label} 代理测试失败 ({type(e).__name__}: {e})"
+    return "" if _check_http(data) else f"{label} 未收到有效的 HTTP 响应"
+
+
+class _AeadStream:
+    """把 SS AEAD 隧道包装成流式收发器，供 _tls_exchange 使用。"""
+
+    def __init__(self, method: str, password: str, salt: bytes):
+        self.method, self.password, self.salt = method, password, salt
+        self.send_counter = 0
+        self.recv_counter = 0
+        self.buf = bytearray()
+
+    def make_sender(self, sock):
+        def send(data: bytes):
+            if not data:
+                return
+            head = _ss_aead_enc(self.method, self.password, self.salt,
+                                struct.pack("!H", len(data)), self.send_counter)
+            self.send_counter += 1
+            body = _ss_aead_enc(self.method, self.password, self.salt,
+                                data, self.send_counter)
+            self.send_counter += 1
+            sock.sendall(head + body)
+        return send
+
+    def make_receiver(self, sock, server_salt: bytes):
+        def recv(n: int) -> bytes:
+            # 每次只读一个 chunk：TLS record 可能只有几百字节，等满 n 会误超时
+            if not self.buf:
+                head = _recv_exact(sock, 18)
+                length = struct.unpack("!H", _ss_aead_dec(
+                    self.method, self.password, server_salt, head, self.recv_counter))[0]
+                self.recv_counter += 1
+                if length > 65535:
+                    raise ValueError("SS 响应长度异常")
+                body = _recv_exact(sock, length + 16)
+                self.buf.extend(_ss_aead_dec(
+                    self.method, self.password, server_salt, body, self.recv_counter))
+                self.recv_counter += 1
+            out = bytes(self.buf[:n])
+            del self.buf[:n]
+            return out
+        return recv
+
+
 # ---------------------------------------------------------------------------
 # 各协议的真实转发测试
 # ---------------------------------------------------------------------------
@@ -285,12 +444,11 @@ def _probe_socks5(cfg: dict) -> str:
         s.sendall(b"\x05\x01\x00")
         if _recv_exact(s, 2) != b"\x05\x00":
             return "SOCKS5 协商失败"
-        s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(PROBE_TARGET_HOST)
-                  + struct.pack("!H", PROBE_TARGET_PORT))
+        s.sendall(b"\x05\x01\x00" + TARGET_ADDR + TARGET_PORT_BYTES)
         rep = _recv_exact(s, 10)
         if rep[1] != 0:
             return f"SOCKS5 连接目标失败 (REP={rep[1]})"
-        return _http_via_raw(s)
+        return _run_probe("SOCKS5", s.sendall, s.recv)
     except (socket.timeout, TimeoutError):
         return "SOCKS5 握手超时"
     except Exception as e:
@@ -346,12 +504,21 @@ def _probe_ss_aead(cfg: dict) -> str:
     method, password = cfg["method"], cfg["password"]
     _, salt_len, _ = _ss_aead_params(method)
     salt = os.urandom(salt_len)
-    target = (b"\x01" + socket.inet_aton(PROBE_TARGET_HOST)
-              + struct.pack("!H", PROBE_TARGET_PORT))
+    target = TARGET_ADDR + TARGET_PORT_BYTES
     s, err = _connect_tcp(cfg["host"], cfg["port"])
     if not s:
         return err
     try:
+        if PROBE_HTTPS:
+            # 目标为 HTTPS：先只建立到目标的隧道，TLS 握手数据经 AEAD 流逐段转发
+            stream = _AeadStream(method, password, salt)
+            s.sendall(salt
+                      + _ss_aead_enc(method, password, salt, struct.pack("!H", len(target)), 0)
+                      + _ss_aead_enc(method, password, salt, target, 1))
+            stream.send_counter = 2
+            server_salt = _recv_exact(s, salt_len)
+            return _run_probe("SS", stream.make_sender(s),
+                              stream.make_receiver(s, server_salt))
         payload = target + PROBE_HTTP
         # SS AEAD: 长度字段(2B) 与数据各自作为一个 chunk，分别用递增计数器加密
         s.sendall(salt
@@ -392,17 +559,20 @@ def _probe_ss_stream(cfg: dict) -> str:
     master = hashlib.md5(password.encode()).digest()
     key = (master * ((key_len // 16) + 1))[:key_len]
     iv = hashlib.md5(master + password.encode()).digest()[:iv_len]
-    target = (b"\x01" + socket.inet_aton(PROBE_TARGET_HOST)
-              + struct.pack("!H", PROBE_TARGET_PORT))
+    target = TARGET_ADDR + TARGET_PORT_BYTES
     s, err = _connect_tcp(cfg["host"], cfg["port"])
     if not s:
         return err
     try:
         cipher = Cipher(algorithms.AES(key), _CFB(iv), backend=default_backend())
         enc = cipher.encryptor()
+        dec = Cipher(algorithms.AES(key), _CFB(iv), backend=default_backend()).decryptor()
+        if PROBE_HTTPS:
+            s.sendall(enc.update(target))
+            return _run_probe("SS", lambda d: s.sendall(enc.update(d)),
+                              lambda n: dec.update(s.recv(n)))
         s.sendall(enc.update(target + PROBE_HTTP) + enc.finalize())
         resp = s.recv(256)
-        dec = Cipher(algorithms.AES(key), _CFB(iv), backend=default_backend()).decryptor()
         plain = dec.update(resp) + dec.finalize()
         return "" if _check_http(plain) else "SS 未收到有效的 HTTP 响应"
     except (socket.timeout, TimeoutError):
@@ -425,8 +595,12 @@ def _probe_trojan(cfg: dict) -> str:
         tls = ctx.wrap_socket(s, server_hostname=sni)
         tls.settimeout(PROBE_IO_TIMEOUT)
         pw = hashlib.sha224(cfg["auth"].encode()).hexdigest().encode("ascii")
-        tls.sendall(pw + b"\r\n\r\n\x01\x01" + socket.inet_aton(PROBE_TARGET_HOST)
-                    + struct.pack("!H", PROBE_TARGET_PORT) + b"\r\n" + PROBE_HTTP)
+        header = (pw + b"\r\n\r\n\x01" + TARGET_ADDR
+                  + TARGET_PORT_BYTES + b"\r\n")
+        if PROBE_HTTPS:
+            tls.sendall(header)
+            return _run_probe("Trojan", tls.sendall, tls.recv)
+        tls.sendall(header + PROBE_HTTP)
         return "" if _check_http(tls.recv(128)) else "Trojan 未收到有效的 HTTP 响应"
     except (socket.timeout, TimeoutError):
         return "Trojan 代理测试超时"
@@ -489,9 +663,10 @@ def _probe_vless(cfg: dict) -> str:
             sock = ctx.wrap_socket(s, server_hostname=sni)
             sock.settimeout(PROBE_IO_TIMEOUT)
         uid = _uuid.UUID(cfg["auth"].split("+", 1)[0]).bytes
-        header = (b"\x00" + uid + b"\x00\x01\x01"
-                  + struct.pack("!H", PROBE_TARGET_PORT) + b"\x01"
-                  + socket.inet_aton(PROBE_TARGET_HOST))
+        header = b"\x00" + uid + b"\x00\x01" + TARGET_PORT_BYTES + TARGET_ADDR
+        if PROBE_HTTPS:
+            sock.sendall(header)
+            return _run_probe("VLESS", sock.sendall, sock.recv)
         sock.sendall(header + PROBE_HTTP)
         return "" if _check_http(sock.recv(128)) else "VLESS 未收到有效的 HTTP 响应"
     except (socket.timeout, TimeoutError):

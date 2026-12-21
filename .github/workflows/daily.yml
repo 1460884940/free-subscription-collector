@@ -34,11 +34,13 @@ jobs:
         run: pip install cryptography
         continue-on-error: true
 
-      # collect.py 内置节点探测：采集 → 去重 → 逐一测试连通性与实际可用性，
-      # 只保留通过的节点，并输出 probe_report.md/.json（含每个被删节点的失败原因）。
-      - name: 运行采集脚本（含节点测试与去重）
-        run: python collect.py
-        timeout-minutes: 60
+      # 采集一次 → 对同一批去重节点分别按两个 HTTPS 目标测试，结果写入不同目录：
+      #   output/x_com/      以 https://x.com/ 为探测目标
+      #   output/google_204/ 以 https://www.google.com/generate_204 为探测目标
+      # 每个目录各有一套 nodes.txt / result.json / probe_report.md/.json
+      - name: 采集并按两种目标分别测试（连通性 + 去重）
+        run: python run_targets.py
+        timeout-minutes: 90
 
       - name: 提交结果
         run: |

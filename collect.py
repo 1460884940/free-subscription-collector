@@ -58,7 +58,11 @@ UA = "Mozilla/5.0 (compatible; FreeSubCollector/2.0; +https://github.com)"
 
 TIMEOUT = 15           # 单个请求超时秒数
 MAX_WORKERS = 12       # 并发验证线程数
-OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
+# 输出目录可通过 OUTPUT_DIR 切换，便于对不同探测目标分别出一套结果。
+OUT_DIR = os.environ.get("OUTPUT_DIR", "").strip() or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "output")
+if not os.path.isabs(OUT_DIR):
+    OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), OUT_DIR)
 
 # 节点探测开关：默认开启，只保留连通且可用的节点。
 # 如需临时关闭（例如只做订阅发现），设置环境变量 DISABLE_NODE_PROBE=1。
@@ -653,7 +657,7 @@ def collect() -> tuple[list[dict], list[dict]]:
     if ENABLE_NODE_PROBE and unique_nodes:
         try:
             import node_probe
-            log(f"开始探测 {len(unique_nodes)} 个节点（连通性 + 可用性）…")
+            log(f"开始探测 {len(unique_nodes)} 个节点（连通性 + 可用性，目标 {node_probe.PROBE_TARGET_LABEL}）…")
             unique_nodes, deleted_nodes = node_probe.probe_nodes(unique_nodes)
             log(f"探测完成：保留 {len(unique_nodes)} 个，删除 {len(deleted_nodes)} 个")
         except Exception as e:
@@ -666,6 +670,11 @@ def collect() -> tuple[list[dict], list[dict]]:
 def write_outputs(subs: list[dict], nodes: list[dict], deleted_nodes: list[dict] | None = None) -> None:
     os.makedirs(OUT_DIR, exist_ok=True)
     ts = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S (UTC+8)")
+    try:
+        import node_probe
+        probe_target = node_probe.PROBE_TARGET_LABEL if ENABLE_NODE_PROBE else "（探测已关闭）"
+    except Exception:
+        probe_target = "（未知）"
 
     # 1) 主交付物：节点 URI，一行一个，可直接导入客户端
     nodes_path = os.path.join(OUT_DIR, "nodes.txt")
@@ -676,7 +685,8 @@ def write_outputs(subs: list[dict], nodes: list[dict], deleted_nodes: list[dict]
     md_path = os.path.join(OUT_DIR, "nodes.md")
     with open(md_path, "w", encoding="utf-8") as f:
         f.write("# 可用节点列表\n\n")
-        f.write(f"> 更新时间：{ts}　共 **{len(nodes)}** 个去重节点　（来源订阅 {len(subs)} 个）\n\n")
+        f.write(f"> 更新时间：{ts}　共 **{len(nodes)}** 个去重节点　（来源订阅 {len(subs)} 个）\n")
+        f.write(f"> 探测目标：{probe_target}\n\n")
         f.write("| # | 节点 URI | 来源订阅 |\n|---|----------|----------|\n")
         for i, n in enumerate(nodes, 1):
             uri = n["uri"].replace("|", "\\|")
@@ -693,12 +703,14 @@ def write_outputs(subs: list[dict], nodes: list[dict], deleted_nodes: list[dict]
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump({
             "updated_at": ts,
+            "probe_target": probe_target,
             "node_count": len(nodes),
             "nodes": nodes,
             "probe_deleted_count": len(deleted_nodes or []),
             "subscription_count": len(subs),
             "subscriptions": [
-                {k: v for k, v in s.items() if k != "nodes"} | {"node_count": len(s["nodes"])}
+                {k: v for k, v in s.items() if k != "nodes"}
+                | {"node_count": len(s.get("nodes", [])) or s.get("node_count", 0)}
                 for s in subs
             ],
         }, f, ensure_ascii=False, indent=2)
@@ -710,7 +722,7 @@ def write_outputs(subs: list[dict], nodes: list[dict], deleted_nodes: list[dict]
     report_path = os.path.join(OUT_DIR, "probe_report.md")
     with open(report_path, "w", encoding="utf-8") as f:
         f.write("# 节点探测报告\n\n")
-        f.write(f"> 更新时间：{ts}\n\n")
+        f.write(f"> 更新时间：{ts}　探测目标：{probe_target}\n\n")
         f.write(f"- 探测前节点数：**{len(nodes) + len(deleted_nodes)}**\n")
         f.write(f"- 保留（连通且可用）：**{len(nodes)}**\n")
         f.write(f"- 删除（超时/连接失败/格式无效/不可用）：**{len(deleted_nodes)}**\n\n")
@@ -734,6 +746,7 @@ def write_outputs(subs: list[dict], nodes: list[dict], deleted_nodes: list[dict]
     with open(json_report_path, "w", encoding="utf-8") as f:
         json.dump({
             "updated_at": ts,
+            "probe_target": probe_target,
             "before": len(nodes) + len(deleted_nodes),
             "kept": len(nodes),
             "deleted": len(deleted_nodes),
