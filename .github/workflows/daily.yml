@@ -23,6 +23,13 @@ jobs:
       - name: 检出仓库
         uses: actions/checkout@v4
 
+      # 必须在生成数据之前同步远端：此时工作区干净，rebase 只是一次快进，
+      # 不会产生冲突。若放到提交之后再拉取，一旦有人在检出后 push 过
+      # （例如手动同步），本地提交与远端提交都改同一批 output/ 文件，
+      # rebase 必然 add/add 冲突并中断整个流程。
+      - name: 同步远端最新提交
+        run: git pull --rebase origin main
+
       - name: 设置 Python
         uses: actions/setup-python@v5
         with:
@@ -51,7 +58,6 @@ jobs:
             echo "结果无变化，跳过提交"
           else
             git commit -m "chore: 更新订阅列表 $(date -u +%Y-%m-%d)"
-            # push 前先拉取远端，避免其他 run 更新过远端导致非快进拒绝
-            git pull --rebase origin main
+            # 提交基于上面已同步的远端，直接 push 即为快进，不会再触发 rebase 冲突
             git push origin main
           fi
