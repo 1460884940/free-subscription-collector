@@ -192,7 +192,7 @@ def _candidate_core_paths(name: str) -> list[Path]:
         found = shutil.which(executable)
         if found:
             paths.append(Path(found))
-    for directory in (ROOT / "bin", ROOT / ".tools", ROOT / "tools", ROOT / "cores", Path.cwd() / "bin", Path.cwd() / ".tools"):
+    for directory in (ROOT / "bin", ROOT / ".tools", ROOT / "tools", ROOT / "cores", ROOT / "dlnh", Path.cwd() / "bin", Path.cwd() / ".tools"):
         for executable in executable_names:
             paths.append(directory / executable)
     core_dir = os.getenv("CORE_BIN_DIR", "").strip().strip('"')

@@ -42,7 +42,7 @@
 
 1. 环境变量 `SING_BOX_BIN` / `SINGBOX_BIN`、`XRAY_BIN`
 2. `PATH` 中的 `sing-box`、`xray`
-3. 项目目录下的 `bin/`、`.tools/`、`tools/`、`cores/`
+3. 项目目录下的 `bin/`、`.tools/`、`tools/`、`cores/`、`dlnh/`
 4. 环境变量 `CORE_BIN_DIR` 指定的目录
 
 从官方 Release 下载对应平台的二进制并放到项目 `bin/` 目录即可，例如 Windows：
