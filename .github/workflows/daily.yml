@@ -28,26 +28,34 @@ jobs:
       # （例如手动同步），本地提交与远端提交都改同一批 output/ 文件，
       # rebase 必然 add/add 冲突并中断整个流程。
       - name: 同步远端最新提交
-        run: git pull --rebase origin main
+        run: git pull --rebase origin "$GITHUB_REF_NAME"
 
       - name: 设置 Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      # 深度可用性测试（ss AEAD/CFB、vmess 真实转发）需要 cryptography；
-      # 安装失败时不影响采集，探测会自动降级为连通性验证。
-      - name: 安装节点测试依赖（可选）
-        run: pip install cryptography
-        continue-on-error: true
+      # 可用性判定改为真实 sing-box / Xray 端到端探测：每个节点独立进程、
+      # 独立随机回环端口，通过代理访问多个 HTTPS 目标，不再使用 TCP 连通性近似。
+      # 固定 sing-box 版本，避免上游更新导致判定口径漂移；Xray 使用官方稳定版。
+      - name: 安装代理内核 sing-box 与 Xray
+        run: |
+          curl -fsSL https://sing-box.app/install.sh | sudo sh -s -- --version 1.14.11
+          bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
+          sing-box version
+          xray version
 
-      # 采集一次 → 对同一批去重节点分别按两个 HTTPS 目标测试，结果写入不同目录：
-      #   output/x_com/      以 https://x.com/ 为探测目标
-      #   output/google_204/ 以 https://www.google.com/generate_204 为探测目标
-      # 每个目录各有一套 nodes.txt / result.json / probe_report.md/.json
-      - name: 采集并按两种目标分别测试（连通性 + 去重）
-        run: python run_targets.py
-        timeout-minutes: 90
+      - name: 运行离线单元测试
+        run: python -m unittest discover -s tests -v
+
+      # 一次采集 → 去重 → 真实内核端到端探测，结果写入 output/：
+      #   nodes.txt / nodes.md / verified.json   仅 verified 节点
+      #   degraded.txt / unsupported.txt         降级与不支持节点
+      #   dead_report.json / probe_report.md/.json  失败阶段与逐目标检查
+      #   result.json                            全量候选与探测详情
+      - name: 采集并做端到端可用性探测
+        run: python collect.py
+        timeout-minutes: 120
 
       - name: 提交结果
         run: |
@@ -59,5 +67,5 @@ jobs:
           else
             git commit -m "chore: 更新订阅列表 $(date -u +%Y-%m-%d)"
             # 提交基于上面已同步的远端，直接 push 即为快进，不会再触发 rebase 冲突
-            git push origin main
+            git push origin "HEAD:${GITHUB_REF_NAME}"
           fi
