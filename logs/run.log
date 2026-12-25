@@ -1,0 +1,24 @@
+[14:12:36] === 免费节点采集开始 ===
+[14:12:37] GitHub 直连失败或超时，切换加速通道: cdn.jsdelivr.net
+[14:12:37] GitHub 直连失败或超时，切换加速通道: gh-proxy.com
+[14:12:41] 采集仓库: shaoyouvip/free → 候选 9 条（累计 9）
+[14:12:42] 采集仓库: free-nodes/v2rayfree → 候选 5 条（累计 14）
+[14:12:42] 采集仓库: kooker/FreeSubsCheck → 候选 10 条（累计 24）
+[14:12:42] 采集仓库: zhuhaiuk/free-nodes → 候选 19 条（累计 43）
+[14:12:43] 采集仓库: Pawdroid/Free-servers → 候选 8 条（累计 51）
+[14:12:44] 采集仓库: chengaopan/AutoMergePublicNodes → 候选 10 条（累计 61）
+[14:12:45] 采集仓库: v2raynodes/v2raynodes.github.io → 候选 16 条（累计 77）
+[14:12:49] 采集仓库: clashfreenodecom/clashfreenode.com → 候选 4 条（累计 81）
+[14:12:49] 共发现 81 条候选订阅，开始并发拉取并解析节点…
+[14:12:51]   已验证 20/81，有效订阅 16
+[14:12:53]   已验证 40/81，有效订阅 25
+[14:12:55]   已验证 60/81，有效订阅 33
+[14:14:52]   已验证 80/81，有效订阅 44
+[14:16:26] 解析出节点 19415 条，按完整连接配置去重后 9912 条（合并重复 9503 条）
+[14:16:26] 使用代理内核: sing-box, xray
+[14:16:26] 开始端到端探测 9912 个节点（3 个目标 × 最多 2 轮，并发 64）…
+[14:23:34] 探测完成：verified=291，degraded=30，dead=9575，unsupported=16，error=0
+[14:23:34] 结果已写入 D:\AIDate\杂活\free-subscription-collector-20261223\data：subscriptions.txt / discovered_nodes.txt / verified_nodes.txt / verified_nodes.md / summary.json
+[14:23:34] 摘要日志已写入 D:\AIDate\杂活\free-subscription-collector-20261223\logs：probe_summary.md / probe_summary.json / run.log
+[14:23:34] 有效订阅 45 个，可用节点 291 个
+[14:23:34] === 完成 ===

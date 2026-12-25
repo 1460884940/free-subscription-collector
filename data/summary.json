@@ -1,0 +1,47 @@
+{
+  "updated_at": "2026-12-25 14:23:34 (UTC+8)",
+  "probe_enabled": true,
+  "probe_target": "gstatic_204=https://www.gstatic.com/generate_204 (期望 [204])；cloudflare_204=https://cp.cloudflare.com/generate_204 (期望 [204])；x_com=https://x.com/ (期望 [200])",
+  "probe_targets": [
+    {
+      "name": "gstatic_204",
+      "url": "https://www.gstatic.com/generate_204",
+      "expected_status": [
+        204
+      ]
+    },
+    {
+      "name": "cloudflare_204",
+      "url": "https://cp.cloudflare.com/generate_204",
+      "expected_status": [
+        204
+      ]
+    },
+    {
+      "name": "x_com",
+      "url": "https://x.com/",
+      "expected_status": [
+        200
+      ]
+    }
+  ],
+  "subscription_count": 45,
+  "discovered_node_count": 9912,
+  "duplicates_merged": 9503,
+  "parse_error_count": 46,
+  "status_counts": {
+    "dead": 9575,
+    "verified": 291,
+    "degraded": 30,
+    "unsupported": 16
+  },
+  "verified_node_count": 291,
+  "failure_stage_counts": {
+    "connect": 8858,
+    "request": 30,
+    "timeout": 454,
+    "handshake": 124,
+    "startup": 139,
+    "config": 16
+  }
+}
