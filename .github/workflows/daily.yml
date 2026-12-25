@@ -25,7 +25,7 @@ jobs:
 
       # 必须在生成数据之前同步远端：此时工作区干净，rebase 只是一次快进，
       # 不会产生冲突。若放到提交之后再拉取，一旦有人在检出后 push 过
-      # （例如手动同步），本地提交与远端提交都改同一批 output/ 文件，
+      # （例如手动同步），本地提交与远端提交都改同一批 data/ 文件，
       # rebase 必然 add/add 冲突并中断整个流程。
       - name: 同步远端最新提交
         run: git pull --rebase origin "$GITHUB_REF_NAME"
@@ -48,11 +48,14 @@ jobs:
       - name: 运行离线单元测试
         run: python -m unittest discover -s tests -v
 
-      # 一次采集 → 去重 → 真实内核端到端探测，结果写入 output/：
-      #   nodes.txt / nodes.md / verified.json   仅 verified 节点
-      #   degraded.txt / unsupported.txt         降级与不支持节点
-      #   dead_report.json / probe_report.md/.json  失败阶段与逐目标检查
-      #   result.json                            全量候选与探测详情
+      # 一次采集 → 去重 → 真实内核端到端探测，结果写入 data/：
+      #   subscriptions.txt    有效订阅地址
+      #   discovered_nodes.txt 探测到的全部去重节点
+      #   verified_nodes.txt   测试后可用节点（仅 verified）
+      #   verified_nodes_v2rayng.txt v2rayNG 可解析的可用节点子集
+      #   verified_nodes.md    可用节点可读表格
+      #   summary.json         紧凑统计
+      # 摘要日志写入 logs/probe_summary.md / probe_summary.json / run.log
       - name: 采集并做端到端可用性探测
         run: python collect.py
         timeout-minutes: 120
@@ -61,7 +64,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -f output/
+          git add -f data/ history/ logs/probe_summary.md logs/probe_summary.json logs/run.log
           if git diff --cached --quiet; then
             echo "结果无变化，跳过提交"
           else

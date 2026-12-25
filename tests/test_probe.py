@@ -76,6 +76,7 @@ class ProbeTests(unittest.TestCase):
             "min_targets": 2,
             "min_success_rate": 0.75,
             "allow_private": True,
+            "tcp_precheck": False,
         }
         values.update(overrides)
         return ProbeSettings(**values)  # type: ignore[arg-type]
@@ -160,6 +161,8 @@ class ProbeTests(unittest.TestCase):
         self.assertIsNotNone(result["median_latency_ms"])
         self.assertIsNotNone(result["last_verified_at"])
         self.assertTrue(all(check["ok"] for check in result["checks"]))
+        # Already verified after round one: do not spend a second round.
+        self.assertTrue(all(check["attempts"] == 1 for check in result["checks"]))
 
     def test_partial_targets_pass_is_degraded(self) -> None:
         result = self._run_probe({"/ok": 200, "/bad": 503}, self._targets("/ok", "/bad"))
@@ -168,6 +171,39 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(result["passed_targets"], 1)
         self.assertEqual(result["success_rate"], 0.5)
         self.assertIsNone(result["last_verified_at"])
+        # Two targets with 1/2 passing can still reach 75% overall, so round two must run.
+        self.assertTrue(all(check["attempts"] == 2 for check in result["checks"]))
+
+    def test_impossible_second_round_is_skipped(self) -> None:
+        result = self._run_probe(
+            {"/ok": 200, "/bad1": 503, "/bad2": 503},
+            self._targets("/ok", "/bad1", "/bad2"),
+        )
+        self.assertEqual(result["status"], "degraded")
+        self.assertEqual(result["passed_targets"], 1)
+        # 1/3 now, even 4/6 after a perfect round two is below 0.75.
+        self.assertTrue(all(check["attempts"] == 1 for check in result["checks"]))
+        self.assertEqual(result["success_rate"], 0.3333)
+
+    def test_tcp_precheck_failure_skips_core_start(self) -> None:
+        with mock.patch.object(
+            core_probe, "_tcp_precheck", return_value=(False, "ConnectionRefusedError: refused")
+        ) as precheck:
+            result = self._run_probe(
+                {},
+                self._targets("/ok"),
+                settings=self._settings(tcp_precheck=True, min_targets=1),
+            )
+        precheck.assert_called_once()
+        self.assertEqual(result["status"], "dead")
+        self.assertEqual(result["failure_stage"], "connect")
+        self.assertIn("TCP 预检失败", result["reason"])
+        self.assertEqual(result["checks"], [])
+
+    def test_tcp_precheck_only_applies_to_tcp_protocols(self) -> None:
+        self.assertTrue(core_probe._tcp_precheck_applicable(parse_uri(VLESS_URI)))
+        hy2 = parse_uri("hysteria2://secret@example.com:443?sni=example.com#hy2")
+        self.assertFalse(core_probe._tcp_precheck_applicable(hy2))
 
     def test_all_targets_fail_is_dead_with_request_stage(self) -> None:
         result = self._run_probe({"/bad1": 503, "/bad2": 404}, self._targets("/bad1", "/bad2"))

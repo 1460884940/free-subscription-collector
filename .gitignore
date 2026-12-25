@@ -2,3 +2,9 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 dlnh/
+output/
+logs/probe_details.json
+logs/run_targets/
+logs/.tmp/
+fsc-sing-box-*/
+fsc-xray-*/

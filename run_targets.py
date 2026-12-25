@@ -2,16 +2,10 @@
 # -*- coding: utf-8 -*-
 """Optional diagnostic runner: probe the same node set per HTTPS target.
 
-The primary entry point is ``collect.py``, which writes one combined report
-using three independent HTTPS targets.  This script is kept for compatibility
-with the old per-target output layout:
-
-  output/x_com/       https://x.com/
-  output/google_204/  https://www.google.com/generate_204
-
-Each directory is still fail-closed: only end-to-end verified nodes appear in
-``nodes.txt``.  A single target is used here, so the threshold is one target
-with at least the configured success rate.
+The primary entry point is ``collect.py``, which writes clean deliverables to
+``data/`` and compact diagnostics to ``logs/``.  This script writes its
+per-target results under ``logs/run_targets/<target>/`` so it never overwrites
+the main ``data/`` deliverables.
 
 Environment:
   NODES_CACHE=<result.json path>  reuse nodes from a previous run instead of
@@ -68,7 +62,10 @@ def main() -> int:
         settings.min_targets = 1
         print(f"[run_targets] 开始探测 {target['url']}", flush=True)
         results = core_probe.probe_nodes(nodes, targets=[target], settings=settings, cores=cores)
-        collect.OUT_DIR = os.path.join(BASE_DIR, "output", target["name"])
+        target_dir = os.path.join(BASE_DIR, "logs", "run_targets", target["name"])
+        collect.DATA_DIR = os.path.join(target_dir, "data")
+        collect.LOG_DIR = os.path.join(target_dir, "logs")
+        collect.HISTORY_DIR = os.path.join(target_dir, "history")
         collect.write_outputs(
             subs,
             nodes,
@@ -81,7 +78,7 @@ def main() -> int:
         print(
             f"[run_targets] {target['url']} 完成：verified {counts.get('verified', 0)}，"
             f"degraded {counts.get('degraded', 0)}，dead {counts.get('dead', 0)}，"
-            f"unsupported {counts.get('unsupported', 0)} -> {collect.OUT_DIR}",
+            f"unsupported {counts.get('unsupported', 0)} -> {collect.DATA_DIR}",
             flush=True,
         )
     return 0

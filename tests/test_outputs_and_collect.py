@@ -1,10 +1,13 @@
-"""Offline tests for collection safety and output separation."""
+"""Offline tests for collection safety and clean output separation."""
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
+import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -25,7 +28,32 @@ TARGETS = [
 ]
 
 
+def _call_write_outputs(data: dict, temp: str, **kwargs) -> tuple[Path, Path]:
+    with (
+        mock.patch.object(collect, "DATA_DIR", str(Path(temp) / "data")),
+        mock.patch.object(collect, "LOG_DIR", str(Path(temp) / "logs")),
+        mock.patch.object(collect, "HISTORY_DIR", str(Path(temp) / "history")),
+    ):
+        collect.write_outputs(
+            data["subscriptions"],
+            data["nodes"],
+            data["results"],
+            targets=data["targets"],
+            duplicates=data["duplicates"],
+            probe_enabled=data["probe_enabled"],
+            parse_errors=data.get("parse_errors", []),
+            **kwargs,
+        )
+    return Path(temp) / "data", Path(temp) / "logs"
+
+
 class OutputAndCollectTests(unittest.TestCase):
+    def setUp(self) -> None:
+        collect.clear_fetch_cache()
+
+    def tearDown(self) -> None:
+        collect.clear_fetch_cache()
+
     def test_safe_fetch_url_rejects_private_and_metadata_targets(self) -> None:
         for url in (
             "http://127.0.0.1/secret",
@@ -46,6 +74,167 @@ class OutputAndCollectTests(unittest.TestCase):
         with mock.patch.object(collect, "_OPENER") as opener:
             self.assertIsNone(collect.fetch("http://127.0.0.1:9/secret"))
             opener.open.assert_not_called()
+
+    def test_github_fetch_falls_back_to_mirror_after_direct_failure(self) -> None:
+        url = "https://raw.githubusercontent.com/owner/repo/main/nodes.txt"
+        mirror = "https://mirror.example/" + url
+        calls: list[str] = []
+
+        def fake_read(candidate: str, timeout: float, headers: dict[str, str]) -> tuple[str | None, bool]:
+            calls.append(candidate)
+            if candidate == url:
+                return None, True
+            return "mirror-payload", True
+
+        with (
+            mock.patch.dict(os.environ, {"GITHUB_MIRRORS": "https://mirror.example/{url}"}),
+            mock.patch.object(collect, "_is_safe_fetch_url", return_value=True),
+            mock.patch.object(collect, "_read_url", side_effect=fake_read),
+            mock.patch.object(collect, "_notify_mirror_once"),
+        ):
+            self.assertEqual(collect.fetch(url), "mirror-payload")
+        # Direct and mirror are raced concurrently; scheduling order is not fixed.
+        self.assertEqual(set(calls), {url, mirror})
+
+    def test_github_fetch_does_not_mirror_definitive_404(self) -> None:
+        url = "https://raw.githubusercontent.com/owner/repo/main/missing.txt"
+        calls: list[str] = []
+
+        def fake_read(candidate: str, timeout: float, headers: dict[str, str]) -> tuple[str | None, bool]:
+            calls.append(candidate)
+            if candidate == url:
+                return None, False
+            # A slow mirror must not turn an authoritative origin 404 into data.
+            time.sleep(0.2)
+            return "mirror-payload", True
+
+        with (
+            mock.patch.dict(os.environ, {"GITHUB_MIRRORS": "https://mirror.example/{url}"}),
+            mock.patch.object(collect, "_is_safe_fetch_url", return_value=True),
+            mock.patch.object(collect, "_read_url", side_effect=fake_read),
+            mock.patch.object(collect, "_notify_mirror_once"),
+        ):
+            self.assertIsNone(collect.fetch(url))
+        self.assertIn(url, calls)
+
+    def test_github_fetch_remembers_direct_failure_for_later_urls(self) -> None:
+        first = "https://raw.githubusercontent.com/owner/repo/main/a.txt"
+        second = "https://raw.githubusercontent.com/owner/repo/main/b.txt"
+        first_mirror = "https://mirror.example/" + first
+        second_mirror = "https://mirror.example/" + second
+        calls: list[str] = []
+
+        def fake_read(candidate: str, timeout: float, headers: dict[str, str]) -> tuple[str | None, bool]:
+            calls.append(candidate)
+            if candidate == first:
+                return None, True
+            return "payload:" + candidate, True
+
+        env = {
+            "GITHUB_MIRRORS": "https://mirror.example/{url}",
+            "GITHUB_DIRECT_COOLDOWN": "60",
+        }
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(collect, "_is_safe_fetch_url", return_value=True),
+            mock.patch.object(collect, "_read_url", side_effect=fake_read),
+            mock.patch.object(collect, "_notify_mirror_once"),
+        ):
+            self.assertEqual(collect.fetch(first), "payload:" + first_mirror)
+            self.assertEqual(collect.fetch(second), "payload:" + second_mirror)
+        # The mirror won the first race, so the breaker sent the second URL
+        # straight to the mirror without another hanging direct attempt.
+        self.assertEqual(calls.count(first), 1)
+        self.assertEqual(calls.count(first_mirror), 1)
+        self.assertEqual(calls.count(second_mirror), 1)
+        self.assertNotIn(second, calls)
+
+    def test_github_fetch_returns_fast_mirror_while_direct_stalls(self) -> None:
+        url = "https://raw.githubusercontent.com/owner/repo/main/slow.txt"
+
+        def fake_read(candidate: str, timeout: float, headers: dict[str, str]) -> tuple[str | None, bool]:
+            if candidate == url:
+                time.sleep(1.0)
+                return "direct-late", True
+            return "mirror-payload", True
+
+        with (
+            mock.patch.dict(os.environ, {"GITHUB_MIRRORS": "https://mirror.example/{url}"}),
+            mock.patch.object(collect, "_is_safe_fetch_url", return_value=True),
+            mock.patch.object(collect, "_read_url", side_effect=fake_read),
+            mock.patch.object(collect, "_notify_mirror_once"),
+        ):
+            started = time.monotonic()
+            self.assertEqual(collect.fetch(url), "mirror-payload")
+            self.assertLess(time.monotonic() - started, 0.5)
+
+    def test_github_fetch_respects_total_race_deadline(self) -> None:
+        url = "https://raw.githubusercontent.com/owner/repo/main/hang.txt"
+
+        def fake_read(candidate: str, timeout: float, headers: dict[str, str]) -> tuple[str | None, bool]:
+            time.sleep(1.0)
+            return "too-late", True
+
+        env = {
+            "GITHUB_MIRRORS": "https://mirror.example/{url}",
+            "GITHUB_RACE_TIMEOUT": "0.15",
+        }
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(collect, "_is_safe_fetch_url", return_value=True),
+            mock.patch.object(collect, "_read_url", side_effect=fake_read),
+            mock.patch.object(collect, "_notify_mirror_once"),
+        ):
+            started = time.monotonic()
+            self.assertIsNone(collect.fetch(url))
+            self.assertLess(time.monotonic() - started, 0.7)
+
+    def test_jsdelivr_template_builds_raw_mirror_url(self) -> None:
+        url = "https://raw.githubusercontent.com/owner/repo/main/dir/list.txt"
+        with mock.patch.dict(
+            os.environ, {"GITHUB_MIRRORS": "https://cdn.jsdelivr.net/gh/{repo}@{branch}/{path}"}
+        ):
+            candidates = collect._candidate_urls(url)
+        self.assertEqual(candidates[0], url)
+        self.assertIn("https://cdn.jsdelivr.net/gh/owner/repo@main/dir/list.txt", candidates)
+
+    def test_api_json_falls_back_to_mirror(self) -> None:
+        url = "https://api.github.com/repos/owner/repo/contents?ref=main"
+        mirror = "https://gh-proxy.example/" + url
+        calls: list[str] = []
+
+        def fake_read(candidate: str, timeout: float, headers: dict[str, str]) -> tuple[str | None, bool]:
+            calls.append(candidate)
+            if candidate == url:
+                return None, True
+            return '{"ok": true}', True
+
+        with (
+            mock.patch.dict(os.environ, {"GITHUB_MIRRORS": "https://gh-proxy.example/{url}"}),
+            mock.patch.object(collect, "_is_safe_fetch_url", return_value=True),
+            mock.patch.object(collect, "_read_url", side_effect=fake_read),
+            mock.patch.object(collect, "_notify_mirror_once"),
+        ):
+            self.assertEqual(collect.api_json(url), {"ok": True})
+        self.assertEqual(set(calls), {url, mirror})
+
+    def test_discover_repo_keeps_only_existing_extra_files(self) -> None:
+        readme = "https://sub.example.com/list\n"
+
+        def fake_fetch(url: str, timeout: float | None = None) -> str | None:
+            if url.endswith("/sub"):
+                return VLESS_URI
+            return None
+
+        with (
+            mock.patch.object(collect, "find_readme", return_value=("main", readme)),
+            mock.patch.object(collect, "fetch", side_effect=fake_fetch),
+        ):
+            items = collect._discover_repo("owner/repo")
+        urls = [item["url"] for item in items]
+        self.assertIn("https://sub.example.com/list", urls)
+        self.assertIn("https://raw.githubusercontent.com/owner/repo/main/sub", urls)
+        self.assertNotIn("https://raw.githubusercontent.com/owner/repo/main/all.yaml", urls)
 
     def test_canonical_url_normalizes_query_port_and_fragment(self) -> None:
         self.assertEqual(
@@ -100,23 +289,18 @@ class OutputAndCollectTests(unittest.TestCase):
         self.assertIsNone(data["results"][0]["last_verified_at"])
 
         with tempfile.TemporaryDirectory() as temp:
-            with mock.patch.object(collect, "OUT_DIR", temp):
-                collect.write_outputs(
-                    data["subscriptions"],
-                    data["nodes"],
-                    data["results"],
-                    targets=data["targets"],
-                    duplicates=data["duplicates"],
-                    probe_enabled=False,
-                    parse_errors=data["parse_errors"],
-                )
-            self.assertEqual((Path(temp) / "nodes.txt").read_text(encoding="utf-8"), "")
-            report = json.loads((Path(temp) / "result.json").read_text(encoding="utf-8"))
-            self.assertEqual(report["parse_error_count"], 1)
-            self.assertEqual(report["status_counts"], {"unchecked": 1})
-            self.assertFalse(report["probe_enabled"])
+            data_dir, log_dir = _call_write_outputs(data, temp)
+            self.assertEqual((data_dir / "subscriptions.txt").read_text(encoding="utf-8"), candidate["url"] + "\n")
+            self.assertEqual((data_dir / "discovered_nodes.txt").read_text(encoding="utf-8"), data["nodes"][0].to_uri() + "\n")
+            self.assertEqual((data_dir / "verified_nodes.txt").read_text(encoding="utf-8"), "")
+            summary = json.loads((data_dir / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["parse_error_count"], 1)
+            self.assertEqual(summary["status_counts"], {"unchecked": 1})
+            self.assertFalse(summary["probe_enabled"])
+            log_summary = json.loads((log_dir / "probe_summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(log_summary["verified_node_count"], 0)
 
-    def test_write_outputs_separates_verified_degraded_unsupported_and_dead(self) -> None:
+    def test_write_outputs_separates_three_lists_and_keeps_logs_compact(self) -> None:
         def make(name: str, status: str, stage: str = "") -> tuple[object, dict[str, object]]:
             node = parse_uri(f"vless://{UUID}@example.com:443?encryption=none&security=tls#{name}")
             item: dict[str, object] = {
@@ -147,50 +331,176 @@ class OutputAndCollectTests(unittest.TestCase):
         results = [verified_item, degraded_item, dead_item, unsupported_item]
         parse_errors = [{"raw": "bad-line", "reason": "无效的 UUID", "source": "https://sub.example.com/list"}]
         settings = core_probe.ProbeSettings(min_targets=2, min_success_rate=0.75)
-        subs = [{"url": "https://sub.example.com/list", "source": "owner/repo", "node_count": 4}]
+        data = {
+            "subscriptions": [{"url": "https://sub.example.com/list", "source": "owner/repo", "node_count": 4}],
+            "nodes": nodes,
+            "results": results,
+            "targets": TARGETS,
+            "duplicates": [{"uri": "dup"}],
+            "probe_enabled": True,
+            "parse_errors": parse_errors,
+        }
 
         with tempfile.TemporaryDirectory() as temp:
-            with mock.patch.object(collect, "OUT_DIR", temp):
-                collect.write_outputs(
-                    subs,
-                    nodes,  # type: ignore[arg-type]
-                    results,  # type: ignore[arg-type]
-                    targets=TARGETS,
-                    duplicates=[{"uri": "dup"}],
-                    parse_errors=parse_errors,
-                    settings=settings,
-                )
-            out = Path(temp)
-            self.assertEqual((out / "nodes.txt").read_text(encoding="utf-8"), str(verified_item["uri"]) + "\n")
-            self.assertEqual((out / "degraded.txt").read_text(encoding="utf-8"), str(degraded_item["uri"]) + "\n")
-            self.assertEqual((out / "unsupported.txt").read_text(encoding="utf-8"), str(unsupported_item["uri"]) + "\n")
+            data_dir, log_dir = _call_write_outputs(data, temp, settings=settings)
+            self.assertEqual(
+                (data_dir / "subscriptions.txt").read_text(encoding="utf-8"),
+                "https://sub.example.com/list\n",
+            )
+            self.assertEqual(
+                (data_dir / "discovered_nodes.txt").read_text(encoding="utf-8"),
+                "\n".join(str(item["uri"]) for item in results) + "\n",
+            )
+            self.assertEqual(
+                (data_dir / "verified_nodes.txt").read_text(encoding="utf-8"),
+                str(verified_item["uri"]) + "\n",
+            )
+            self.assertEqual(
+                (data_dir / "verified_nodes_v2rayng.txt").read_text(encoding="utf-8"),
+                str(verified_item["uri"]) + "\n",
+            )
+            self.assertIn("verified_nodes.md", {p.name for p in data_dir.iterdir()})
+            self.assertEqual(
+                {p.name for p in data_dir.iterdir()},
+                {
+                    "subscriptions.txt",
+                    "discovered_nodes.txt",
+                    "verified_nodes.txt",
+                    "verified_nodes_v2rayng.txt",
+                    "verified_nodes.md",
+                    "summary.json",
+                },
+            )
+            summary = json.loads((data_dir / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["subscription_count"], 1)
+            self.assertEqual(summary["discovered_node_count"], 4)
+            self.assertEqual(summary["verified_node_count"], 1)
+            self.assertEqual(summary["status_counts"]["verified"], 1)
+            self.assertEqual(summary["failure_stage_counts"], {"request": 1, "startup": 1, "config": 1})
 
-            verified_json = json.loads((out / "verified.json").read_text(encoding="utf-8"))
-            self.assertEqual(verified_json["count"], 1)
-            self.assertEqual(verified_json["nodes"][0]["uri"], verified_item["uri"])
+            self.assertEqual(
+                {p.name for p in log_dir.iterdir()},
+                {"probe_summary.md", "probe_summary.json"},
+            )
+            log_json = json.loads((log_dir / "probe_summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(log_json["kept"] if "kept" in log_json else log_json["verified_node_count"], 1)
+            self.assertEqual(log_json["failure_stage_counts"], {"request": 1, "startup": 1, "config": 1})
+            self.assertEqual(log_json["parse_errors_sample"], parse_errors)
+            self.assertNotIn("results", log_json)
 
-            dead_report = json.loads((out / "dead_report.json").read_text(encoding="utf-8"))
-            self.assertEqual(dead_report["count"], 3)
-            self.assertEqual({item["status"] for item in dead_report["nodes"]}, {"degraded", "dead", "unsupported"})
-            self.assertEqual(dead_report["failure_stage_counts"], {"request": 1, "startup": 1, "config": 1})
-            self.assertEqual(dead_report["parse_errors"], parse_errors)
-
-            result_json = json.loads((out / "result.json").read_text(encoding="utf-8"))
-            self.assertEqual(result_json["node_count"], 1)
-            self.assertEqual(result_json["parse_error_count"], 1)
-            self.assertEqual(result_json["failure_stage_counts"], {"request": 1, "startup": 1, "config": 1})
-            self.assertEqual(len(result_json["nodes"]), 4)
-
-            report_md = (out / "probe_report.md").read_text(encoding="utf-8")
+            report_md = (log_dir / "probe_summary.md").read_text(encoding="utf-8")
             self.assertIn("失败阶段统计", report_md)
-            self.assertIn("格式解析失败条目", report_md)
+            self.assertIn("格式解析失败样例", report_md)
             self.assertIn("startup", report_md)
             self.assertIn("bad-line", report_md)
+            self.assertNotIn(str(dead_item["uri"]), report_md)
 
-            report_json = json.loads((out / "probe_report.json").read_text(encoding="utf-8"))
-            self.assertEqual(report_json["kept"], 1)
-            self.assertEqual(report_json["failure_stage_counts"], {"request": 1, "startup": 1, "config": 1})
-            self.assertEqual(report_json["parse_errors"], parse_errors)
+            archive_date = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+            archive_dir = Path(temp) / "history" / archive_date
+            self.assertTrue(archive_dir.is_dir())
+            expected_files = {
+                "subscriptions.txt",
+                "discovered_nodes.txt",
+                "verified_nodes.txt",
+                "verified_nodes_v2rayng.txt",
+                "verified_nodes.md",
+                "summary.json",
+            }
+            self.assertEqual({p.name for p in archive_dir.iterdir()}, expected_files)
+            for name in expected_files:
+                self.assertEqual(
+                    (archive_dir / name).read_bytes(),
+                    (data_dir / name).read_bytes(),
+                    f"archive mismatch: {name}",
+                )
+
+    def test_v2rayng_output_is_filtered_subset_and_full_output_is_unchanged(self) -> None:
+        sample_uris = [
+            VLESS_URI,
+            "trojan://secret@example.org:443?sni=example.org#t",
+            "hysteria2://secret@example.com:443?sni=example.com#hy2",
+            "socks5://user:pass@example.com:1080#s",
+            "https://user:pass@example.com:443?sni=example.com#h",
+            "hysteria://example.com:443?auth=secret&upmbps=10&downmbps=10#hy",
+            "anytls://secret@example.com:443?sni=example.com#a",
+        ]
+        nodes = [parse_uri(uri) for uri in sample_uris]
+        results = [
+            {
+                "status": "verified",
+                "failure_stage": "",
+                "protocol": node.protocol,
+                "name": node.name,
+                "server": node.server,
+                "port": node.port,
+                "uri": node.to_uri(),
+                "core": "fake",
+                "passed_targets": 2,
+                "total_targets": 2,
+                "success_rate": 1.0,
+                "checks": [],
+                "reason": "",
+            }
+            for node in nodes
+        ]
+        data = {
+            "subscriptions": [{"url": "https://sub.example.com/list", "source": "owner/repo", "node_count": len(nodes)}],
+            "nodes": nodes,
+            "results": results,
+            "targets": TARGETS,
+            "duplicates": [],
+            "probe_enabled": True,
+            "parse_errors": [],
+        }
+        full_uris = [node.to_uri() for node in nodes]
+        expected_filtered = [
+            uri
+            for uri, node in zip(full_uris, nodes)
+            if node.protocol in {"vless", "trojan", "hysteria2", "socks5"}
+        ]
+        self.assertEqual(len(expected_filtered), 4)
+
+        with tempfile.TemporaryDirectory() as temp:
+            data_dir, _ = _call_write_outputs(data, temp)
+            self.assertEqual((data_dir / "verified_nodes.txt").read_text(encoding="utf-8"), "\n".join(full_uris) + "\n")
+            self.assertEqual(
+                (data_dir / "verified_nodes_v2rayng.txt").read_text(encoding="utf-8"),
+                "\n".join(expected_filtered) + "\n",
+            )
+            filtered = set((data_dir / "verified_nodes_v2rayng.txt").read_text(encoding="utf-8").splitlines())
+            self.assertFalse(any(uri.startswith(("https://", "hysteria://", "anytls://")) for uri in filtered))
+            archive_date = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+            archive_dir = Path(temp) / "history" / archive_date
+            self.assertEqual(
+                (archive_dir / "verified_nodes_v2rayng.txt").read_bytes(),
+                (data_dir / "verified_nodes_v2rayng.txt").read_bytes(),
+            )
+
+    def test_history_archive_keeps_latest_run_for_same_day(self) -> None:
+        def payload(url: str) -> dict:
+            return {
+                "subscriptions": [{"url": url, "source": "owner/repo", "node_count": 0}],
+                "nodes": [],
+                "results": [],
+                "targets": TARGETS,
+                "duplicates": [],
+                "probe_enabled": False,
+                "parse_errors": [],
+            }
+
+        with tempfile.TemporaryDirectory() as temp:
+            _call_write_outputs(payload("https://first.example/sub"), temp)
+            _call_write_outputs(payload("https://second.example/sub"), temp)
+            archive_date = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+            archive_dir = Path(temp) / "history" / archive_date
+            self.assertEqual(
+                (archive_dir / "subscriptions.txt").read_text(encoding="utf-8"),
+                "https://second.example/sub\n",
+            )
+            self.assertEqual(
+                (Path(temp) / "data" / "subscriptions.txt").read_text(encoding="utf-8"),
+                "https://second.example/sub\n",
+            )
 
 
 if __name__ == "__main__":

@@ -34,6 +34,21 @@ from node_model import NodeConfig
 ROOT = Path(__file__).resolve().parent
 
 
+def _progress(message: str) -> None:
+    """Print a live progress line and mirror it into the compact run log."""
+    line = f"[{datetime.now().strftime('%H:%M:%S')}] {message}"
+    print(line, flush=True)
+    collect_mod = sys.modules.get("collect")
+    if collect_mod is not None:
+        run_log = getattr(collect_mod, "_RUN_LOG_PATH", None)
+        if run_log is not None:
+            try:
+                with run_log.open("a", encoding="utf-8") as handle:
+                    handle.write(line + "\n")
+            except Exception:
+                pass
+
+
 class UnsupportedNode(ValueError):
     """The selected cores cannot build a safe config for this node."""
 
@@ -52,6 +67,8 @@ class ProbeSettings:
     min_success_rate: float = 0.75
     allow_private: bool = False
     max_core_log_chars: int = 1200
+    tcp_precheck: bool = True
+    tcp_timeout: float = 2.0
 
 
 DEFAULT_TARGETS: list[dict[str, Any]] = [
@@ -75,11 +92,13 @@ def settings_from_env() -> ProbeSettings:
         request_timeout=max(0.5, number("PROBE_REQUEST_TIMEOUT", 6.0)),
         start_timeout=max(0.5, number("PROBE_START_TIMEOUT", 5.0)),
         rounds=max(1, number("PROBE_ROUNDS", 2, int)),
-        workers=max(1, number("PROBE_WORKERS", 16, int)),
+        workers=max(1, number("PROBE_WORKERS", 64, int)),
         min_targets=max(1, number("PROBE_MIN_TARGETS", 2, int)),
         min_success_rate=min(1.0, max(0.0, number("PROBE_MIN_SUCCESS_RATE", 0.75))),
         allow_private=os.getenv("PROBE_ALLOW_PRIVATE", "").strip().lower() in {"1", "true", "yes", "on"},
         max_core_log_chars=max(200, number("PROBE_MAX_CORE_LOG_CHARS", 1200, int)),
+        tcp_precheck=os.getenv("PROBE_TCP_PRECHECK", "").strip().lower() not in {"0", "false", "no", "off"},
+        tcp_timeout=max(0.2, number("PROBE_TCP_TIMEOUT", 2.0)),
     )
 
 
@@ -882,6 +901,24 @@ def _base_result(node: NodeConfig, targets: list[dict[str, Any]]) -> dict[str, A
     }
 
 
+# Only TCP-based protocols can be cheaply screened with a TCP connect.
+# QUIC/UDP protocols (hysteria/hysteria2/tuic) must go straight to the core.
+_TCP_PRECHECK_PROTOCOLS = {"ss", "vmess", "vless", "trojan", "socks5", "socks4", "http", "anytls"}
+
+
+def _tcp_precheck_applicable(node: NodeConfig) -> bool:
+    return node.protocol in _TCP_PRECHECK_PROTOCOLS
+
+
+def _tcp_precheck(node: NodeConfig, timeout: float) -> tuple[bool, str]:
+    """Cheap reject-only screen; success never implies the node is usable."""
+    try:
+        with socket.create_connection((node.server, node.port), timeout=timeout):
+            return True, ""
+    except OSError as exc:
+        return False, f"{type(exc).__name__}: {exc}"[:200]
+
+
 def _probe_one(node: NodeConfig, targets: list[dict[str, Any]], settings: ProbeSettings, cores: dict[str, str]) -> dict[str, Any]:
     result = _base_result(node, targets)
     try:
@@ -892,7 +929,21 @@ def _probe_one(node: NodeConfig, targets: list[dict[str, Any]], settings: ProbeS
         result["reason"] = str(exc)
         return result
     result["core"] = core_name
-    temp_dir = Path(tempfile.mkdtemp(prefix=f"fsc-{core_name}-"))
+    # Skip launching a core process for endpoints that cannot even accept a
+    # TCP connection.  This is only a pre-filter: passing it still requires the
+    # full end-to-end HTTP probe below before a node can become verified.
+    if settings.tcp_precheck and _tcp_precheck_applicable(node):
+        reachable, error = _tcp_precheck(node, settings.tcp_timeout)
+        if not reachable:
+            result["status"] = "dead"
+            result["failure_stage"] = "connect"
+            result["reason"] = f"TCP 预检失败: {error}"
+            return result
+    # Always create private core configs under logs/.tmp (ignored by git),
+    # never in the project root even when an IDE overrides TMP/TEMP.
+    temp_root = ROOT / "logs" / ".tmp"
+    temp_root.mkdir(parents=True, exist_ok=True)
+    temp_dir = Path(tempfile.mkdtemp(prefix=f"fsc-{core_name}-", dir=temp_root))
     proc: subprocess.Popen[bytes] | None = None
     log_file: Any = None
     try:
@@ -930,6 +981,7 @@ def _probe_one(node: NodeConfig, targets: list[dict[str, Any]], settings: ProbeS
             )
         latencies: list[float] = []
         total_rounds = max(1, int(settings.rounds))
+        effective_min_targets = min(max(1, settings.min_targets), len(targets))
         for round_index in range(total_rounds):
             if round_index > 0 and not any(item["successes"] for item in checks):
                 break
@@ -964,6 +1016,22 @@ def _probe_one(node: NodeConfig, targets: list[dict[str, Any]], settings: ProbeS
             # If the core died mid-probe, stop early rather than reporting timeouts as network failures.
             if proc.poll() is not None:
                 break
+            # Stop as soon as the verdict is already decided: either the node
+            # already meets the verified thresholds, or even perfect remaining
+            # rounds could not reach them.  Saves most of round two for fast
+            # verified nodes and for nodes that clearly cannot qualify.
+            remaining_rounds = total_rounds - round_index - 1
+            if remaining_rounds > 0:
+                passed_now = sum(1 for item in checks if item["successes"] > 0)
+                attempts_now = sum(item["attempts"] for item in checks)
+                successes_now = sum(item["successes"] for item in checks)
+                rate_now = successes_now / attempts_now if attempts_now else 0.0
+                if passed_now >= effective_min_targets and rate_now >= settings.min_success_rate:
+                    break
+                remaining_attempts = remaining_rounds * len(targets)
+                max_rate = (successes_now + remaining_attempts) / (attempts_now + remaining_attempts)
+                if max_rate < settings.min_success_rate:
+                    break
 
         for check in checks:
             ok_latencies = [item["latency_ms"] for item in check["rounds"] if item["ok"] and item["latency_ms"] is not None]
@@ -982,7 +1050,6 @@ def _probe_one(node: NodeConfig, targets: list[dict[str, Any]], settings: ProbeS
         attempts = sum(item["attempts"] for item in checks)
         successes = sum(item["successes"] for item in checks)
         success_rate = round(successes / attempts, 4) if attempts else 0.0
-        effective_min_targets = min(max(1, settings.min_targets), len(targets))
         median_latency = round(statistics.median(latencies), 1) if latencies else None
         result.update(
             {
@@ -1040,6 +1107,12 @@ def probe_nodes(
     if not node_list:
         return []
     results: list[dict[str, Any] | None] = [None] * len(node_list)
+    total = len(node_list)
+    step = max(50, min(200, total // 40))
+    started = time.monotonic()
+    last_report = started
+    done = 0
+    status_counts: dict[str, int] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, settings.workers)) as pool:
         future_map = {
             pool.submit(_probe_one, node, normalized_targets, settings, available): index
@@ -1056,4 +1129,22 @@ def probe_nodes(
                 fallback["failure_stage"] = "internal"
                 fallback["reason"] = f"探测异常: {type(exc).__name__}: {exc}"
                 results[index] = fallback
+            status = str(results[index].get("status") or "unknown")
+            status_counts[status] = status_counts.get(status, 0) + 1
+            done += 1
+            now = time.monotonic()
+            if done == total or done % step == 0 or now - last_report >= 10:
+                elapsed = now - started
+                rate = done / elapsed if elapsed > 0 else 0
+                eta = (total - done) / rate if rate > 0 else 0
+                detail = "，".join(
+                    f"{key}={status_counts[key]}"
+                    for key in ("verified", "degraded", "dead", "unsupported", "error")
+                    if status_counts.get(key)
+                )
+                _progress(
+                    f"探测进度 {done}/{total}（{done / total:.0%}，{detail}，"
+                    f"已用 {elapsed:.0f}s，预计剩余 {eta:.0f}s）"
+                )
+                last_report = now
     return [item for item in results if item is not None]
